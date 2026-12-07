@@ -1,0 +1,1015 @@
+package com.example.fileshare.nearby
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.util.Log
+import com.example.fileshare.discovery.VisibilityTileService
+import com.example.fileshare.model.QueuedItem
+import com.example.fileshare.prefs.AppPreferences
+import com.example.fileshare.repository.TransferQueueRepository
+import com.example.fileshare.transfer.OverlayHudService
+import com.example.fileshare.transfer.TransferFlowDirection
+import com.example.fileshare.transfer.TransferSession
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.nearby.Nearby
+import com.google.android.gms.nearby.connection.AdvertisingOptions
+import com.google.android.gms.nearby.connection.ConnectionInfo
+import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionResolution
+import com.google.android.gms.nearby.connection.ConnectionsClient
+import com.google.android.gms.nearby.connection.ConnectionsStatusCodes
+import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
+import com.google.android.gms.nearby.connection.DiscoveryOptions
+import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
+import com.google.android.gms.nearby.connection.Payload
+import com.google.android.gms.nearby.connection.PayloadCallback
+import com.google.android.gms.nearby.connection.PayloadTransferUpdate
+import com.google.android.gms.nearby.connection.Strategy
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import org.json.JSONObject
+import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/**
+ * Direct phone-to-phone transfers over Google's Nearby Connections API.
+ *
+ * This is deliberately independent from the Ktor server used for PC transfers: discovery
+ * and transport are handled by Play services (Bluetooth/BLE + Wi-Fi), so there is no
+ * address, port or browser involved.
+ */
+object NearbyTransferManager {
+
+    private const val TAG = "NearbyTransfer"
+    private const val SERVICE_ID = "com.example.fileshare"
+
+    /** Legacy prefix that marked a small text payload as "the next file is called X". */
+    private const val NAME_PREFIX = "F:"
+
+    /** How long a phone accepts one specific tap connection without a confirmation. */
+    private const val TAP_TRUST_WINDOW_MS = 20_000L
+
+    data class Device(val endpointId: String, val name: String)
+
+    data class IncomingRequest(
+        val endpointId: String,
+        val deviceName: String,
+        val authCode: String
+    )
+
+    enum class Direction { SEND, RECEIVE }
+
+    enum class State { ACTIVE, DONE, FAILED }
+
+    data class Transfer(
+        val payloadId: Long,
+        val fileName: String,
+        val direction: Direction,
+        val flowDirection: TransferFlowDirection = TransferFlowDirection.Default,
+        val totalBytes: Long = 0L,
+        val bytesTransferred: Long = 0L,
+        val state: State = State.ACTIVE,
+        val note: String? = null
+    ) {
+        val progress: Float
+            get() = if (totalBytes > 0L) {
+                (bytesTransferred.toFloat() / totalBytes).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+    }
+
+    private val _devices = MutableStateFlow<List<Device>>(emptyList())
+    val devices: StateFlow<List<Device>> = _devices.asStateFlow()
+
+    private val _transfers = MutableStateFlow<List<Transfer>>(emptyList())
+    val transfers: StateFlow<List<Transfer>> = _transfers.asStateFlow()
+
+    private val _incoming = MutableStateFlow<IncomingRequest?>(null)
+    val incoming: StateFlow<IncomingRequest?> = _incoming.asStateFlow()
+
+    private val _isDiscovering = MutableStateFlow(false)
+    val isDiscovering: StateFlow<Boolean> = _isDiscovering.asStateFlow()
+
+    private val _isAdvertising = MutableStateFlow(false)
+    val isAdvertising: StateFlow<Boolean> = _isAdvertising.asStateFlow()
+
+    private val _connectedDevice = MutableStateFlow<String?>(null)
+    val connectedDevice: StateFlow<String?> = _connectedDevice.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    /** Single source of truth for the sharing animation overlay. */
+    private val _session = MutableStateFlow<TransferSession?>(null)
+    val session: StateFlow<TransferSession?> = _session.asStateFlow()
+
+    private var clientRef: ConnectionsClient? = null
+    private var appContext: Context? = null
+
+    /** endpointId -> remote device name, for every live connection. */
+    private val connections = ConcurrentHashMap<String, String>()
+
+    /** Endpoint we asked to connect to, so only the requesting side starts sending. */
+    @Volatile
+    private var pendingConnectEndpoint: String? = null
+
+    private val pendingUris = ArrayList<Uri>()
+
+    /** Direction chosen in the send sheet, applied to the next transfer. */
+    @Volatile
+    private var pendingDirection: TransferFlowDirection = TransferFlowDirection.Default
+
+    /** Name we advertised while an NFC tap opened a short auto-accept window. */
+    @Volatile
+    private var tapAdvertisedName: String? = null
+
+    @Volatile
+    private var tapWindowUntil = 0L
+
+    /** Device name we promised to connect to after an NFC tap. */
+    @Volatile
+    private var pendingTapTarget: String? = null
+
+    private var sessionId = 0L
+
+    /** True while this app's window is on screen, so the HUD only overlays other apps. */
+    @Volatile
+    private var appVisible = false
+
+    private val executor = Executors.newSingleThreadExecutor()
+
+    private val openDescriptors = ConcurrentHashMap<Long, ParcelFileDescriptor>()
+    private val tempFiles = ConcurrentHashMap<Long, File>()
+    private val sendSources = ConcurrentHashMap<Long, Uri>()
+    private val receivedPayloads = ConcurrentHashMap<Long, Payload>()
+    private val receivedMeta = ArrayDeque<ReceivedMeta>()
+
+    // ---------------------------------------------------------------- discovery
+
+    fun setVisible(context: Context, visible: Boolean) {
+        if (visible) startAdvertising(context) else stopAdvertising()
+    }
+
+    fun startAdvertising(context: Context) {
+        val client = client(context) ?: return
+        if (_isAdvertising.value) return
+        val options = AdvertisingOptions.Builder()
+            .setStrategy(Strategy.P2P_POINT_TO_POINT)
+            .build()
+        client.startAdvertising(deviceName(), SERVICE_ID, lifecycleCallback, options)
+            .addOnSuccessListener {
+                _isAdvertising.value = true
+                _message.value = "This phone is visible to nearby FileShare devices."
+                VisibilityTileService.requestRefresh(appContext)
+            }
+            .addOnFailureListener { error ->
+                Log.w(TAG, "Could not advertise", error)
+                _isAdvertising.value = false
+                _message.value = "Could not become visible: ${describe(error)}"
+            }
+    }
+
+    fun stopAdvertising() {
+        val client = clientRef ?: return
+        runCatching { client.stopAdvertising() }
+        _isAdvertising.value = false
+        VisibilityTileService.requestRefresh(appContext)
+    }
+
+    fun startDiscovery(context: Context) {
+        val client = client(context) ?: return
+        if (_isDiscovering.value) return
+        _devices.value = emptyList()
+        val options = DiscoveryOptions.Builder()
+            .setStrategy(Strategy.P2P_POINT_TO_POINT)
+            .build()
+        client.startDiscovery(SERVICE_ID, discoveryCallback, options)
+            .addOnSuccessListener {
+                _isDiscovering.value = true
+                _message.value = "Looking for nearby phones…"
+            }
+            .addOnFailureListener { error ->
+                Log.w(TAG, "Could not discover", error)
+                _isDiscovering.value = false
+                _message.value = "Could not search for phones: ${describe(error)}"
+            }
+    }
+
+    fun stopDiscovery() {
+        val client = clientRef ?: return
+        runCatching { client.stopDiscovery() }
+        _isDiscovering.value = false
+    }
+
+    // --------------------------------------------------------------- connecting
+
+    fun connectAndSend(
+        context: Context,
+        device: Device,
+        uris: List<Uri>,
+        direction: TransferFlowDirection = TransferFlowDirection.Default
+    ) {
+        if (uris.isEmpty()) {
+            _message.value = "Choose files first."
+            return
+        }
+        val client = client(context) ?: return
+        pendingDirection = direction
+        synchronized(pendingUris) {
+            pendingUris.clear()
+            pendingUris.addAll(uris)
+        }
+        startSession(
+            phase = TransferSession.Phase.HANDSHAKING,
+            outgoing = true,
+            direction = direction,
+            fileName = "Preparing files…",
+            deviceName = device.name,
+            total = 0L
+        )
+
+        // A connection may already be up (this phone accepted the peer's request, or a
+        // transfer just finished). Reuse it instead of asking Nearby again - a second
+        // request to a connected endpoint fails with 8003 and drops the files.
+        val existing = existingEndpointFor(device)
+        if (existing != null) {
+            _connectedDevice.value = device.name
+            sendPendingTo(existing)
+            return
+        }
+
+        pendingConnectEndpoint = device.endpointId
+        stopDiscovery()
+        client.requestConnection(deviceName(), device.endpointId, lifecycleCallback)
+            .addOnFailureListener { error ->
+                Log.w(TAG, "Could not request connection", error)
+                val reuse = existingEndpointFor(device)
+                if (reuse != null && statusCode(error) == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) {
+                    pendingConnectEndpoint = null
+                    _connectedDevice.value = device.name
+                    _message.value = "Already connected to ${device.name} - sending now."
+                    sendPendingTo(reuse)
+                } else {
+                    pendingConnectEndpoint = null
+                    _message.value = "Could not reach ${device.name}: ${describe(error)}"
+                    clearPending()
+                }
+            }
+    }
+
+    fun accept(context: Context, request: IncomingRequest) {
+        val client = client(context) ?: return
+        _incoming.value = null
+        startSession(
+            phase = TransferSession.Phase.HANDSHAKING,
+            outgoing = false,
+            direction = TransferFlowDirection.Default,
+            fileName = "Incoming files…",
+            deviceName = request.deviceName,
+            total = 0L
+        )
+        client.acceptConnection(request.endpointId, payloadCallback)
+            .addOnFailureListener { error ->
+                Log.w(TAG, "Could not accept connection", error)
+                _message.value = "Could not accept ${request.deviceName}: ${describe(error)}"
+            }
+        connections[request.endpointId] = request.deviceName
+        _connectedDevice.value = request.deviceName
+    }
+
+    fun reject(context: Context, request: IncomingRequest) {
+        val client = client(context) ?: return
+        _incoming.value = null
+        runCatching { client.rejectConnection(request.endpointId) }
+    }
+
+    fun disconnect() {
+        val client = clientRef ?: return
+        runCatching { client.stopAllEndpoints() }
+        connections.clear()
+        pendingConnectEndpoint = null
+        _connectedDevice.value = null
+        _isAdvertising.value = false
+        _isDiscovering.value = false
+    }
+
+    /** Forgets the connection to a phone, so the next send reconnects fresh. */
+    fun disconnectFrom(device: Device) {
+        val client = clientRef ?: return
+        val endpointId = existingEndpointFor(device) ?: return
+        runCatching { client.disconnectFromEndpoint(endpointId) }
+        connections.remove(endpointId)
+        if (connections.isEmpty()) _connectedDevice.value = null
+    }
+
+    // ------------------------------------------------------------------ sending
+
+    private fun sendPendingTo(endpointId: String?) {
+        val uris: List<Uri> = synchronized(pendingUris) {
+            val copy = pendingUris.toList()
+            pendingUris.clear()
+            copy
+        }
+        if (uris.isEmpty()) return
+        if (endpointId == null) {
+            _message.value = "No phone is connected yet. Tap a phone in the list to send."
+            return
+        }
+        val client = clientRef ?: return
+        val context = appContext ?: return
+        val direction = pendingDirection
+        _message.value = "Sending ${uris.size} file(s)…"
+
+        executor.execute {
+            for (uri in uris) {
+                val (name, size) = readMetadata(context, uri)
+                val outgoing = openPayload(context, uri)
+                if (outgoing == null) {
+                    Log.w(TAG, "Could not open $uri")
+                    _message.value = "Could not read $name on this phone."
+                    continue
+                }
+                val payload = outgoing.payload
+                if (outgoing.descriptor != null) openDescriptors[payload.id] = outgoing.descriptor
+                if (outgoing.tempFile != null) tempFiles[payload.id] = outgoing.tempFile
+                sendSources[payload.id] = uri
+                upsertTransfer(
+                    Transfer(
+                        payloadId = payload.id,
+                        fileName = name,
+                        direction = Direction.SEND,
+                        flowDirection = direction,
+                        totalBytes = size
+                    )
+                )
+                val current = _session.value
+                if (current != null && current.outgoing) {
+                    _session.value = current.copy(fileName = name, total = size)
+                } else {
+                    startSession(
+                        phase = TransferSession.Phase.HANDSHAKING,
+                        outgoing = true,
+                        direction = direction,
+                        fileName = name,
+                        deviceName = connections[endpointId],
+                        total = size
+                    )
+                }
+                runCatching {
+                    client.sendPayload(
+                        endpointId,
+                        Payload.fromBytes(metaPayload(name, size, direction))
+                    )
+                }
+                client.sendPayload(endpointId, payload)
+                    .addOnFailureListener { error ->
+                        Log.w(TAG, "Send failed for $name", error)
+                        releaseSendPayload(payload.id)
+                        updateTransfer(payload.id) { it.copy(state = State.FAILED) }
+                        _message.value = "Could not send $name: ${describe(error)}"
+                    }
+            }
+        }
+    }
+
+    private class OutgoingPayload(
+        val payload: Payload,
+        val descriptor: ParcelFileDescriptor?,
+        val tempFile: File?
+    )
+
+    /**
+     * Nearby streams FILE payloads itself, which needs seekable storage. Document
+     * providers can hand out pipes, so those are copied to the cache first.
+     */
+    private fun openPayload(context: Context, uri: Uri): OutgoingPayload? {
+        val descriptor = try {
+            context.contentResolver.openFileDescriptor(uri, "r")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not open $uri", e)
+            null
+        }
+        if (descriptor != null) {
+            val size = runCatching { descriptor.statSize }.getOrDefault(-1L)
+            if (size >= 0L) {
+                val payload = try {
+                    Payload.fromFile(descriptor)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not build payload for $uri", e)
+                    runCatching { descriptor.close() }
+                    return null
+                }
+                return OutgoingPayload(payload, descriptor, null)
+            }
+            runCatching { descriptor.close() }
+        }
+
+        val temp = try {
+            val file = File.createTempFile("share-", ".tmp", context.cacheDir)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                file.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+            } ?: return null
+            file
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not copy $uri to cache", e)
+            return null
+        }
+        if (temp.length() <= 0L) {
+            temp.delete()
+            return null
+        }
+        val payload = try {
+            Payload.fromFile(temp)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not build payload for $temp", e)
+            temp.delete()
+            return null
+        }
+        return OutgoingPayload(payload, null, temp)
+    }
+
+    private fun clearPending() {
+        synchronized(pendingUris) { pendingUris.clear() }
+    }
+
+    // ---------------------------------------------------------------- receiving
+
+    private fun finishReceive(payloadId: Long) {
+        val payload = receivedPayloads.remove(payloadId) ?: return
+        val transfer = _transfers.value.firstOrNull { it.payloadId == payloadId }
+        val name = transfer?.fileName ?: "received-file"
+        val context = appContext ?: return
+
+        executor.execute {
+            try {
+                val file = payload.asFile()
+                val receivedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    file?.asUri()
+                } else {
+                    null
+                }
+                val input = if (receivedUri != null) {
+                    context.contentResolver.openInputStream(receivedUri)
+                } else {
+                    @Suppress("DEPRECATION")
+                    file?.asJavaFile()?.inputStream()
+                }
+                if (input == null) {
+                    _message.value = "Could not read $name."
+                    updateTransfer(payloadId) { it.copy(state = State.FAILED) }
+                    return@execute
+                }
+                val saved = NearbyFileStore.save(context, name, input)
+                if (receivedUri != null) {
+                    runCatching { context.contentResolver.delete(receivedUri, null, null) }
+                }
+                if (saved != null) {
+                    upsertQueueItem(name, transfer?.totalBytes ?: 0L, saved)
+                    _message.value = "Received $name"
+                } else {
+                    _message.value = "Could not save $name."
+                    updateTransfer(payloadId) { it.copy(state = State.FAILED) }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not store $name", e)
+                _message.value = "Could not save $name."
+                updateTransfer(payloadId) { it.copy(state = State.FAILED) }
+            }
+        }
+    }
+
+    private fun upsertQueueItem(name: String, size: Long, uri: Uri) {
+        TransferQueueRepository.enqueue(
+            QueuedItem(
+                fileName = name,
+                mimeType = NearbyFileStore.mimeFor(name),
+                sizeBytes = size,
+                contentUri = uri,
+                status = QueuedItem.STATUS_RECEIVED
+            )
+        )
+    }
+
+    // ---------------------------------------------------------------- callbacks
+
+    private val discoveryCallback = object : EndpointDiscoveryCallback() {
+        override fun onEndpointFound(endpointId: String, info: DiscoveredEndpointInfo) {
+            val name = info.endpointName.ifBlank { "Nearby phone" }
+            val device = Device(endpointId, name)
+            if (_devices.value.none { it.endpointId == endpointId }) {
+                _devices.value = _devices.value + device
+            }
+
+            // An NFC tap told us exactly which phone to talk to, so connect without a tap.
+            val target = pendingTapTarget
+            if (target != null && matchesTapTarget(name, target)) {
+                pendingTapTarget = null
+                val context = appContext
+                if (context != null) {
+                    val uris = synchronized(pendingUris) { pendingUris.toList() }
+                    connectAndSend(context, device, uris, pendingDirection)
+                }
+            }
+        }
+
+        override fun onEndpointLost(endpointId: String) {
+            _devices.value = _devices.value.filterNot { it.endpointId == endpointId }
+        }
+    }
+
+    private val lifecycleCallback = object : ConnectionLifecycleCallback() {
+        override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+            Log.d(
+                TAG,
+                "Connection initiated with ${info.endpointName} incoming=${info.isIncomingConnection}"
+            )
+
+            val client = clientRef
+            val name = info.endpointName.ifBlank { "Nearby phone" }
+
+            // Both sides must accept before the connection exists. The phone that started
+            // the transfer already confirmed it by tapping Send, so it accepts here.
+            if (!info.isIncomingConnection) {
+                if (client == null) return
+                client.acceptConnection(endpointId, payloadCallback)
+                    .addOnFailureListener { error ->
+                        Log.w(TAG, "Could not accept outgoing connection", error)
+                        pendingConnectEndpoint = null
+                        clearPending()
+                        _message.value = "Could not connect to $name: ${describe(error)}"
+                    }
+                connections[endpointId] = name
+                _connectedDevice.value = name
+                _message.value = "Connecting to $name…"
+                return
+            }
+            val context = appContext
+            if (context != null) AppPreferences.ensureLoaded(context)
+            val autoAccept = context != null &&
+                (AppPreferences.nearbyAutoAccept.value || isTapTrustOpen())
+            if (autoAccept) {
+                if (client != null) {
+                    client.acceptConnection(endpointId, payloadCallback)
+                        .addOnFailureListener { error ->
+                            Log.w(TAG, "Could not accept connection", error)
+                            _message.value = "Could not accept $name: ${describe(error)}"
+                        }
+                    connections[endpointId] = name
+                    _connectedDevice.value = name
+                    _message.value = "Connected to $name"
+                    startSession(
+                        phase = TransferSession.Phase.HANDSHAKING,
+                        outgoing = false,
+                        direction = TransferFlowDirection.Default,
+                        fileName = "Incoming files…",
+                        deviceName = name,
+                        total = 0L
+                    )
+                }
+                return
+            }
+
+            _incoming.value = IncomingRequest(
+                endpointId = endpointId,
+                deviceName = name,
+                authCode = info.authenticationDigits
+            )
+        }
+
+        override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
+            Log.d(
+                TAG,
+                "Connection result for $endpointId: success=${result.status.isSuccess} " +
+                    "code=${result.status.statusCode}"
+            )
+            if (result.status.isSuccess) {
+                val name = _devices.value.firstOrNull { it.endpointId == endpointId }?.name
+                    ?: connections[endpointId]
+                    ?: "Nearby phone"
+                connections[endpointId] = name
+                _connectedDevice.value = name
+                stopDiscovery()
+                // Send on any freshly accepted connection: the peer may have accepted a
+                // request this phone made earlier, and nearby endpoint ids can rotate.
+                pendingConnectEndpoint = null
+                sendPendingTo(endpointId)
+            } else {
+                Log.w(TAG, "Connection rejected with code ${result.status.statusCode}")
+                pendingConnectEndpoint = null
+                _message.value =
+                    "Connection was not accepted (code ${result.status.statusCode})."
+                clearPending()
+            }
+        }
+
+        override fun onDisconnected(endpointId: String) {
+            connections.remove(endpointId)
+            if (connections.isEmpty()) _connectedDevice.value = null
+        }
+    }
+
+    private val payloadCallback = object : PayloadCallback() {
+        override fun onPayloadReceived(endpointId: String, payload: Payload) {
+            when (payload.type) {
+                Payload.Type.BYTES -> {
+                    val text = payload.asBytes()?.toString(Charsets.UTF_8) ?: return
+                    val meta = parseMeta(text) ?: return
+                    synchronized(receivedMeta) { receivedMeta.addLast(meta) }
+                }
+
+                Payload.Type.FILE -> {
+                    val meta = synchronized(receivedMeta) { receivedMeta.pollFirst() }
+                        ?: ReceivedMeta("received-file", 0L, TransferFlowDirection.Default)
+                    receivedPayloads[payload.id] = payload
+                    upsertTransfer(
+                        Transfer(
+                            payloadId = payload.id,
+                            fileName = meta.name,
+                            direction = Direction.RECEIVE,
+                            flowDirection = meta.direction,
+                            totalBytes = meta.size
+                        )
+                    )
+                    startSession(
+                        phase = TransferSession.Phase.HANDSHAKING,
+                        outgoing = false,
+                        direction = meta.direction,
+                        fileName = meta.name,
+                        deviceName = connections[endpointId],
+                        total = meta.size
+                    )
+                }
+
+                else -> Unit
+            }
+        }
+
+        override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
+            val id = update.payloadId
+            val transfer = _transfers.value.firstOrNull { it.payloadId == id } ?: return
+            when (update.status) {
+                PayloadTransferUpdate.Status.IN_PROGRESS -> {
+                    updateTransfer(id) {
+                        it.copy(
+                            bytesTransferred = update.bytesTransferred,
+                            totalBytes = if (update.totalBytes > 0) update.totalBytes else it.totalBytes
+                        )
+                    }
+                    updateSessionFrom(transfer, update.bytesTransferred, update.totalBytes)
+                }
+
+                PayloadTransferUpdate.Status.SUCCESS -> {
+                    updateTransfer(id) {
+                        it.copy(
+                            bytesTransferred = update.totalBytes.coerceAtLeast(it.totalBytes),
+                            totalBytes = update.totalBytes.coerceAtLeast(it.totalBytes),
+                            state = State.DONE
+                        )
+                    }
+                    finishSession(completed = true)
+                    when (transfer.direction) {
+                        Direction.SEND -> {
+                            releaseSendPayload(id)
+                            sendSources.remove(id)?.let { markQueuedSent(it) }
+                            _message.value = "Sent ${transfer.fileName}"
+                        }
+
+                        Direction.RECEIVE -> finishReceive(id)
+                    }
+                }
+
+                else -> {
+                    updateTransfer(id) { it.copy(state = State.FAILED) }
+                    finishSession(completed = false)
+                    if (transfer.direction == Direction.SEND) {
+                        releaseSendPayload(id)
+                        _message.value = "Could not send ${transfer.fileName}."
+                    } else {
+                        _message.value = "Could not receive ${transfer.fileName}."
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    fun showMessage(text: String) {
+        _message.value = text
+    }
+
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    fun clearTransfers() {
+        _transfers.value = _transfers.value.filter { it.state == State.ACTIVE }
+    }
+
+    private fun client(context: Context): ConnectionsClient? {
+        appContext = context.applicationContext
+        clientRef?.let { return it }
+        return try {
+            Nearby.getConnectionsClient(context.applicationContext).also { clientRef = it }
+        } catch (e: Exception) {
+            Log.e(TAG, "Google Play services is not available", e)
+            _message.value = "Google Play services is required for phone-to-phone transfers."
+            null
+        }
+    }
+
+    private fun existingEndpointFor(device: Device): String? {
+        if (connections.containsKey(device.endpointId)) return device.endpointId
+        return connections.entries.firstOrNull { it.value == device.name }?.key
+    }
+
+    private fun baseDeviceName(): String {
+        val model = Build.MODEL?.trim().orEmpty()
+        return model.ifBlank { "Android phone" }
+    }
+
+    /** Advertised name, carrying the NFC tap suffix while that short window is open. */
+    private fun deviceName(): String = tapAdvertisedName ?: baseDeviceName()
+
+    // ------------------------------------------------------------- tap handshake
+
+    fun isTapTrustOpen(): Boolean = System.currentTimeMillis() < tapWindowUntil
+
+    /**
+     * Called by the NFC card-emulation service when another phone taps this one.
+     *
+     * Opens a short window where the next incoming connection is accepted without a
+     * prompt, and re-advertises under a unique suffix so the tapping phone can pick this
+     * endpoint out of the list. Returns the tiny JSON beacon served over NFC - no IP, no
+     * port and no file content travels over NFC.
+     */
+    @Synchronized
+    fun prepareTapOffer(context: Context): String {
+        val suffix = (1000 + (Math.random() * 9000).toInt()).toString()
+        val name = "${baseDeviceName()} $suffix"
+        tapAdvertisedName = name
+        tapWindowUntil = System.currentTimeMillis() + TAP_TRUST_WINDOW_MS
+        // This runs inside an NFC callback, where Android 12+ refuses a fresh foreground
+        // service; start quietly and rely on the tile/app for a long-lived service.
+        NearbyTransferService.startIfPermitted(context)
+        restartAdvertising(context)
+        _message.value = "Tap received — ready to receive a FileShare transfer."
+        VisibilityTileService.requestRefresh(context)
+        return JSONObject().put("d", name).toString()
+    }
+
+    /**
+     * Sender side of a tap: remember the phone we just touched and send the files waiting in
+     * the send sheet as soon as that endpoint appears.
+     */
+    fun connectFromTap(
+        context: Context,
+        advertisedName: String,
+        direction: TransferFlowDirection
+    ) {
+        if (synchronized(pendingUris) { pendingUris.isEmpty() }) {
+            _message.value = "Phone tapped. Choose files, then send to it."
+            return
+        }
+        pendingTapTarget = advertisedName
+        pendingDirection = direction
+        _message.value = "Phone tapped — connecting…"
+        startDiscovery(context)
+    }
+
+    /**
+     * Sending side of a tap when FileShare is not open: the tap already told us which
+     * phone answered, so queue the files and connect without any UI step.
+     */
+    @Synchronized
+    fun startTapSend(
+        context: Context,
+        advertisedName: String,
+        uris: List<Uri>,
+        direction: TransferFlowDirection
+    ): Boolean {
+        if (uris.isEmpty()) {
+            _message.value = "Nothing to send."
+            return false
+        }
+        synchronized(pendingUris) {
+            pendingUris.clear()
+            pendingUris.addAll(uris)
+        }
+        pendingDirection = direction
+        pendingTapTarget = advertisedName
+        startSession(
+            phase = TransferSession.Phase.HANDSHAKING,
+            outgoing = true,
+            direction = direction,
+            fileName = "Preparing files…",
+            deviceName = advertisedName,
+            total = 0L
+        )
+        _message.value = "Phone tapped — connecting…"
+        startDiscovery(context)
+        return true
+    }
+
+    /** Human name of this phone, shared with the hero card and the tap activity. */
+    fun localDeviceName(): String = baseDeviceName()
+
+    /** The window reports visibility so the overlay only draws above other apps. */
+    fun setAppVisible(visible: Boolean) {
+        appVisible = visible
+        if (visible) OverlayHudService.dismiss(appContext)
+    }
+
+    private fun matchesTapTarget(found: String, target: String): Boolean {
+        if (found.equals(target, ignoreCase = true)) return true
+        val foundBase = found.substringBeforeLast(' ', found)
+        val targetBase = target.substringBeforeLast(' ', target)
+        return foundBase.equals(targetBase, ignoreCase = true)
+    }
+
+    private fun restartAdvertising(context: Context) {
+        client(context) ?: return
+        stopAdvertising()
+        startAdvertising(context)
+    }
+
+    // ------------------------------------------------------------------ session
+
+    private fun startSession(
+        phase: TransferSession.Phase,
+        outgoing: Boolean,
+        direction: TransferFlowDirection,
+        fileName: String,
+        deviceName: String?,
+        total: Long
+    ) {
+        sessionId = System.nanoTime()
+        _session.value = TransferSession(
+            id = sessionId,
+            phase = phase,
+            direction = direction,
+            outgoing = outgoing,
+            fileName = fileName,
+            deviceName = deviceName,
+            bytes = 0L,
+            total = total
+        )
+        val overlayAllowed = appContext?.let {
+            AppPreferences.ensureLoaded(it)
+            AppPreferences.overlayAnimation.value
+        } ?: false
+        if (!appVisible && overlayAllowed) {
+            appContext?.let {
+                // Keep the process alive while the HUD sits above another app.
+                NearbyTransferService.startIfPermitted(it)
+                OverlayHudService.showIfAllowed(it)
+            }
+        }
+    }
+
+    private fun updateSessionFrom(transfer: Transfer, bytes: Long, total: Long) {
+        val resolvedTotal = if (total > 0L) total else transfer.totalBytes
+        val existing = _session.value
+        if (existing == null || existing.fileName != transfer.fileName) {
+            startSession(
+                phase = TransferSession.Phase.FLOWING,
+                outgoing = transfer.direction == Direction.SEND,
+                direction = transfer.flowDirection,
+                fileName = transfer.fileName,
+                deviceName = _connectedDevice.value,
+                total = resolvedTotal
+            )
+            _session.value = _session.value?.copy(bytes = bytes)
+            return
+        }
+        _session.value = existing.copy(
+            phase = TransferSession.Phase.FLOWING,
+            direction = transfer.flowDirection,
+            bytes = bytes,
+            total = resolvedTotal
+        )
+    }
+
+    private fun finishSession(completed: Boolean) {
+        val existing = _session.value ?: return
+        _session.value = existing.copy(
+            phase = if (completed) TransferSession.Phase.COMPLETED else TransferSession.Phase.FAILED,
+            bytes = if (completed) existing.total else existing.bytes
+        )
+    }
+
+    fun dismissSession(id: Long) {
+        if (_session.value?.id == id) {
+            _session.value = null
+            OverlayHudService.dismiss(appContext)
+        }
+    }
+
+    private class ReceivedMeta(
+        val name: String,
+        val size: Long,
+        val direction: TransferFlowDirection
+    )
+
+    private fun metaPayload(
+        name: String,
+        size: Long,
+        direction: TransferFlowDirection
+    ): ByteArray = JSONObject()
+        .put("n", name)
+        .put("s", size)
+        .put("d", direction.wire)
+        .toString()
+        .toByteArray(Charsets.UTF_8)
+
+    private fun parseMeta(text: String): ReceivedMeta? {
+        if (text.startsWith(NAME_PREFIX)) {
+            return ReceivedMeta(
+                name = text.removePrefix(NAME_PREFIX).ifBlank { "received-file" },
+                size = 0L,
+                direction = TransferFlowDirection.Default
+            )
+        }
+        return runCatching {
+            val json = JSONObject(text)
+            ReceivedMeta(
+                name = json.optString("n").ifBlank { "received-file" },
+                size = json.optLong("s", 0L),
+                direction = TransferFlowDirection.fromWire(json.optString("d"))
+            )
+        }.getOrNull()
+    }
+
+    private fun releaseSendPayload(payloadId: Long) {
+        openDescriptors.remove(payloadId)?.let { runCatching { it.close() } }
+        tempFiles.remove(payloadId)?.let { runCatching { it.delete() } }
+    }
+
+    private fun markQueuedSent(uri: Uri) {
+        val item = TransferQueueRepository.queue.value.firstOrNull { it.contentUri == uri }
+        if (item != null) TransferQueueRepository.markStatus(item.id, QueuedItem.STATUS_SENT)
+    }
+
+    private fun statusCode(error: Throwable): Int =
+        (error as? ApiException)?.statusCode
+            ?: error.cause?.let { (it as? ApiException)?.statusCode }
+            ?: -1
+
+    private fun describe(error: Throwable): String {
+        val code = statusCode(error)
+        val text = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+        return if (code > 0) "$text (code $code)" else text
+    }
+
+    private fun readMetadata(context: Context, uri: Uri): Pair<String, Long> {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+        var size = 0L
+        try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                        cursor.getString(nameIndex)?.let { name = it }
+                    }
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                        size = cursor.getLong(sizeIndex)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not read metadata for $uri", e)
+        }
+        return name to size
+    }
+
+    @Synchronized
+    private fun upsertTransfer(transfer: Transfer) {
+        val current = _transfers.value
+        _transfers.value = if (current.any { it.payloadId == transfer.payloadId }) {
+            current.map { if (it.payloadId == transfer.payloadId) transfer else it }
+        } else {
+            current + transfer
+        }
+    }
+
+    @Synchronized
+    private fun updateTransfer(payloadId: Long, block: (Transfer) -> Transfer) {
+        _transfers.value = _transfers.value.map {
+            if (it.payloadId == payloadId) block(it) else it
+        }
+    }
+}

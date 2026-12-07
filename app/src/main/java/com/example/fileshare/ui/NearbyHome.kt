@@ -1,0 +1,720 @@
+package com.example.fileshare.ui
+
+import android.Manifest
+import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.fileshare.discovery.VisibilityTileService
+import com.example.fileshare.model.QueuedItem
+import com.example.fileshare.nearby.NearbyTransferManager
+import com.example.fileshare.nearby.NearbyViewModel
+import com.example.fileshare.nfc.NfcTapHandshakeManager
+import com.example.fileshare.prefs.AppPreferences
+import com.example.fileshare.transfer.TransferFlowDirection
+import com.example.fileshare.ui.components.AddFileTile
+import com.example.fileshare.ui.components.DeviceRadar
+import com.example.fileshare.ui.components.FileChip
+import com.example.fileshare.ui.components.GlyphTile
+import com.example.fileshare.ui.components.GroupedCard
+import com.example.fileshare.ui.components.GroupedSurface
+import com.example.fileshare.ui.components.SectionLabel
+import com.example.fileshare.ui.theme.AppMotion
+import com.example.fileshare.ui.theme.LocalGroupedColors
+import com.example.fileshare.ui.theme.PillShape
+import com.example.fileshare.ui.theme.withTabularNumbers
+
+private fun nearbyPermissions(): List<String> {
+    val permissions = mutableListOf<String>()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        permissions += Manifest.permission.NEARBY_WIFI_DEVICES
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        permissions += Manifest.permission.BLUETOOTH_SCAN
+        permissions += Manifest.permission.BLUETOOTH_ADVERTISE
+        permissions += Manifest.permission.BLUETOOTH_CONNECT
+    } else {
+        permissions += Manifest.permission.ACCESS_FINE_LOCATION
+    }
+    return permissions
+}
+
+private fun missingNearbyPermissions(context: Context): List<String> =
+    nearbyPermissions().filter {
+        ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+    }
+
+/**
+ * One surface for phone-to-phone sharing, in the AirDrop shape: who you are, where the
+ * other phone is, what you are sending, and who is nearby. The old Send/Receive tabs are
+ * gone; receiving is the visibility pill, everything else is a sheet.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NearbyHome(
+    viewModel: NearbyViewModel,
+    queuedFiles: List<QueuedItem>,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val grouped = LocalGroupedColors.current
+
+    val devices by viewModel.devices.collectAsState()
+    val transfers by viewModel.transfers.collectAsState()
+    val visible by viewModel.isAdvertising.collectAsState()
+    val connected by viewModel.connectedDevice.collectAsState()
+    val searching by viewModel.isDiscovering.collectAsState()
+    val message by viewModel.message.collectAsState()
+    val autoAccept by viewModel.autoAccept.collectAsState()
+    val animationOverApps by AppPreferences.overlayAnimation.collectAsState()
+
+    var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var choosingDevice by remember { mutableStateOf(false) }
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var nfcListening by remember { mutableStateOf(false) }
+    var showSetup by remember { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(choosingDevice) {
+        // Bring the radar into view instead of leaving it below the fold.
+        if (choosingDevice) listState.animateScrollToItem(2)
+    }
+
+    val direction = AppPreferences.flowDirection.value
+    // Received files stay in the PC list, but they are not send candidates here.
+    val sendableFiles = queuedFiles.filterNot { it.status == QueuedItem.STATUS_RECEIVED }
+    val shareUris = if (pendingUris.isNotEmpty()) pendingUris else sendableFiles.map { it.contentUri }
+    val nfcAvailable = NfcTapHandshakeManager.isAvailable(context)
+
+    fun wifiOn(): Boolean {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = manager.activeNetwork
+        if (network == null) return false
+        val caps = manager.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    fun bluetoothOn(): Boolean =
+        (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
+            ?.adapter
+            ?.isEnabled != false
+
+    val bluetoothLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val action = pendingAction
+        pendingAction = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            action?.invoke()
+        } else {
+            viewModel.showMessage("Bluetooth must be on to use Nearby sharing.")
+        }
+    }
+
+    val locationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val action = pendingAction
+        pendingAction = null
+        if (grants.isNotEmpty() && grants.values.all { it }) {
+            action?.invoke()
+        } else {
+            viewModel.showMessage("Location is required for Nearby sharing on this phone.")
+        }
+    }
+
+    /**
+     * Wi-Fi is the default radio for phone-to-phone sharing. If Wi-Fi is on, Nearby
+     * may use it too, so this path is allowed first. Only when Wi-Fi is off do we ask
+     * the user to either turn Wi-Fi on or enable Bluetooth + Location so Nearby can take
+     * over as the fallback transport.
+     */
+    fun withRadio(action: () -> Unit) {
+        if (wifiOn()) {
+            action()
+            return
+        }
+        if (bluetoothOn()) {
+            action()
+            return
+        }
+        // Prefer the Wi-Fi-first path. If the user wants Nearby instead, they can enable
+        // both Bluetooth and the location-derived Nearby permission on older API levels.
+        pendingAction = action
+        bluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+    }
+
+    val permissionsAndRadioLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants.isNotEmpty() && grants.values.all { it }
+        val action = pendingAction
+        pendingAction = null
+        if (granted) {
+            withRadio(action)
+        } else {
+            viewModel.showMessage("Nearby permissions are required to find other phones.")
+        }
+    }
+
+    fun withPermissions(action: () -> Unit) {
+        val missing = missingNearbyPermissions(context)
+        if (missing.isEmpty()) {
+            withRadio(action)
+        } else {
+            pendingAction = action
+            permissionsAndRadioLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    fun beginShare(uris: List<Uri>) {
+        if (uris.isEmpty()) {
+            viewModel.showMessage("Choose at least one file first.")
+            return
+        }
+        pendingUris = uris
+        choosingDevice = true
+        withPermissions { viewModel.startSearch(context) }
+    }
+
+    fun startNfcTap() {
+        val activity = context as? Activity
+        if (activity == null) {
+            viewModel.showMessage("NFC tap needs the app open on screen.")
+            return
+        }
+        if (!NfcTapHandshakeManager.isEnabled(context)) {
+            viewModel.showMessage("Turn NFC on to share by tap.")
+            return
+        }
+        if (shareUris.isEmpty()) {
+            viewModel.showMessage("Choose files first, then tap the phones together.")
+            return
+        }
+        if (!wifiOn() && !bluetoothOn()) {
+            viewModel.showMessage("Turn on Wi-Fi, or enable Bluetooth, before tapping to share.")
+            return
+        }
+        val started = NfcTapHandshakeManager.startReader(
+            activity = activity,
+            onName = { name ->
+                nfcListening = false
+                NfcTapHandshakeManager.stopReader(activity)
+                viewModel.connectFromTap(context, name, direction)
+            },
+            onNothing = {
+                nfcListening = false
+                viewModel.showMessage("That tag is not a FileShare phone.")
+            }
+        )
+        nfcListening = started
+        viewModel.showMessage(
+            if (started) "Hold the two phones back to back." else "Could not start NFC reading."
+        )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { (context as? Activity)?.let { NfcTapHandshakeManager.stopReader(it) } }
+    }
+
+    val pickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pendingUris = uris
+            choosingDevice = true
+            withPermissions { viewModel.startSearch(context) }
+        }
+    }
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Nearby",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = when {
+                        connected != null -> "Connected to $connected"
+                        visible -> "Receiving is on"
+                        else -> "Not discoverable"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (visible) grouped.brand else grouped.onPill
+                )
+            }
+            TextButton(onClick = { showSetup = true }) { Text("Setup") }
+        }
+
+        Text(
+            text = if (wifiOn()) {
+                "Wi-Fi first: this phone can share nearby over Wi-Fi. Nearby is also available as a fallback."
+            } else if (bluetoothOn()) {
+                "Wi-Fi is off. Nearby can still work with Bluetooth and Location, but turn on Wi-Fi for faster phone-to-phone sharing."
+            } else {
+                "Wi-Fi is off. Nearby needs both Bluetooth and Location."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = grouped.onPill,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                GroupedCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            SectionLabel("This phone")
+                            Text(
+                                text = deviceName(),
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (visible) {
+                                    "Other FileShare phones can find you"
+                                } else {
+                                    "Turn on so someone can send you files"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill
+                            )
+                        }
+                        VisibilityPill(
+                            visible = visible,
+                            onChange = { enabled ->
+                                if (enabled) {
+                                    withPermissions { viewModel.setVisible(context, true) }
+                                } else {
+                                    viewModel.setVisible(context, false)
+                                }
+                            }
+                        )
+                    }
+
+                    if (nfcAvailable) {
+                        HorizontalDivider(color = grouped.hairline)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text("Tap phones to share", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = if (nfcListening) {
+                                        "Waiting for the other phone…"
+                                    } else {
+                                        "Hold them back to back — tap intro, then share over Wi-Fi or Nearby"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = grouped.onPill
+                                )
+                            }
+                            TextButton(onClick = { startNfcTap() }) {
+                                Text(if (nfcListening) "Waiting…" else "Arm")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                GroupedCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Files",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { pickLauncher.launch(arrayOf("*/*")) }) {
+                            Text("Choose")
+                        }
+                    }
+
+                    if (sendableFiles.isEmpty() && pendingUris.isEmpty()) {
+                        Text(
+                            text = "Nothing queued yet. Pick photos, videos or any other file.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = grouped.onPill
+                        )
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(sendableFiles, key = { it.id }) { item -> FileChip(item) }
+                            item { AddFileTile(onClick = { pickLauncher.launch(arrayOf("*/*")) }) }
+                        }
+                    }
+
+                    Button(
+                        onClick = { beginShare(shareUris) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = PillShape
+                    ) {
+                        Text(
+                            text = when {
+                                shareUris.isEmpty() -> "Choose files to share"
+                                shareUris.size == 1 -> "Share 1 file"
+                                else -> "Share ${shareUris.size} files"
+                            },
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
+
+            if (choosingDevice) {
+                item {
+                    GroupedCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Nearby phones", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "Tap a phone to send",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = grouped.onPill
+                                )
+                            }
+                            TextButton(onClick = {
+                                choosingDevice = false
+                                pendingUris = emptyList()
+                                viewModel.stopSearch()
+                            }) { Text("Cancel") }
+                        }
+                        DeviceRadar(
+                            devices = devices,
+                            searching = searching,
+                            onPick = { device ->
+                                viewModel.sendTo(context, device, shareUris, direction)
+                                choosingDevice = false
+                                pendingUris = emptyList()
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (transfers.isNotEmpty()) {
+                item {
+                    GroupedSurface {
+                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                            Text(
+                                text = "Recent",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                            transfers.takeLast(8).forEachIndexed { index, transfer ->
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        color = grouped.hairline,
+                                        modifier = Modifier.padding(start = 64.dp)
+                                    )
+                                }
+                                TransferRow(transfer)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (message != null) {
+                item {
+                    Text(
+                        text = message.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = grouped.brand
+                    )
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(4.dp)) }
+        }
+    }
+
+    if (showSetup) {
+        ModalBottomSheet(
+            onDismissRequest = { showSetup = false },
+            containerColor = grouped.card
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                Text(
+                    text = "Setup",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                SetupToggle(
+                    title = "Always accept",
+                    subtitle = "Skip the confirmation for incoming transfers",
+                    checked = autoAccept,
+                    onCheckedChange = { viewModel.setAutoAccept(context, it) }
+                )
+
+                if (VisibilityTileService.isAddSupported()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Quick Settings tile", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "Toggle receiving right next to Wi-Fi and Bluetooth",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill
+                            )
+                        }
+                        TextButton(onClick = { VisibilityTileService.requestAdd(context) }) {
+                            Text("Add")
+                        }
+                    }
+                }
+
+                SetupToggle(
+                    title = "Animate over other apps",
+                    subtitle = "Show the transfer animation on top of whatever app is open",
+                    checked = animationOverApps,
+                    onCheckedChange = { enabled ->
+                        if (enabled && !Settings.canDrawOverlays(context)) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                        AppPreferences.setOverlayAnimation(context, enabled)
+                    }
+                )
+
+                Text(
+                    text = "Received files land in Downloads/FileShare.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = grouped.onPill
+                )
+            }
+        }
+    }
+}
+
+private fun deviceName(): String = Build.MODEL?.trim().orEmpty().ifBlank { "Android phone" }
+
+@Composable
+private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
+    val grouped = LocalGroupedColors.current
+    val pulse by rememberInfiniteTransition(label = "visible-pulse").animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1700, easing = AppMotion.glide),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "visible-dot"
+    )
+
+    Row(
+        modifier = Modifier
+            .clip(PillShape)
+            .background(if (visible) grouped.brand else grouped.pill)
+            .clickable { onChange(!visible) }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(
+                    if (visible) Color.White.copy(alpha = pulse) else grouped.onPill
+                )
+        )
+        Text(
+            text = if (visible) "Visible" else "Off",
+            style = MaterialTheme.typography.labelLarge,
+            color = if (visible) MaterialTheme.colorScheme.onPrimary else grouped.onPill
+        )
+    }
+}
+
+@Composable
+private fun SetupToggle(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val grouped = LocalGroupedColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = grouped.onPill
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun TransferRow(transfer: NearbyTransferManager.Transfer) {
+    val grouped = LocalGroupedColors.current
+    val outgoing = transfer.direction == NearbyTransferManager.Direction.SEND
+    val arrow = when (transfer.flowDirection) {
+        TransferFlowDirection.LEFT_TO_RIGHT -> "→"
+        TransferFlowDirection.RIGHT_TO_LEFT -> "←"
+        TransferFlowDirection.BOTTOM_TO_TOP -> "↑"
+        TransferFlowDirection.TOP_TO_BOTTOM -> "↓"
+    }
+    val state = when {
+        transfer.state == NearbyTransferManager.State.DONE -> if (outgoing) "Sent" else "Received"
+        transfer.state == NearbyTransferManager.State.FAILED -> "Failed"
+        outgoing -> "Sending"
+        else -> "Receiving"
+    }
+    val stateColor = when (transfer.state) {
+        NearbyTransferManager.State.DONE -> grouped.success
+        NearbyTransferManager.State.FAILED -> MaterialTheme.colorScheme.error
+        else -> grouped.brand
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        GlyphTile(mimeType = "", modifier = Modifier.size(34.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = transfer.fileName,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "$arrow ${humanBytes(transfer.bytesTransferred)}" +
+                    if (transfer.totalBytes > 0L) " of ${humanBytes(transfer.totalBytes)}" else "",
+                style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
+                color = grouped.onPill
+            )
+        }
+        Text(
+            text = state,
+            style = MaterialTheme.typography.labelMedium,
+            color = stateColor
+        )
+    }
+}
+
+private fun humanBytes(bytes: Long): String = when {
+    bytes <= 0L -> "0 B"
+    bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
+    bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
+    bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
+    else -> "$bytes B"
+}
