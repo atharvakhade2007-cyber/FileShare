@@ -39,10 +39,10 @@ com.example.fileshare.app-ui-release-37 C:\Users\athar\.gradle\caches\8.14.7\tra
 com.example.fileshare.app-lifecycle-runtime-ktx-release-38 C:\Users\athar\.gradle\caches\8.14.7\transforms\e053e5038f5c4b706a60b21fa17125dd\transformed\lifecycle-runtime-ktx-release\res
 com.example.fileshare.app-foundation-layout-release-39 C:\Users\athar\.gradle\caches\8.14.7\transforms\e9591927f5a02c7d78ef6dc9b4b72773\transformed\foundation-layout-release\res
 com.example.fileshare.app-lifecycle-viewmodel-savedstate-2.8.0-40 C:\Users\athar\.gradle\caches\8.14.7\transforms\ffb3769289915eb86d130ef42df94fab\transformed\lifecycle-viewmodel-savedstate-2.8.0\res
-com.example.fileshare.app-pngs-41 E:\Apps\My Creations\app\build\generated\res\pngs\debug
-com.example.fileshare.app-resValues-42 E:\Apps\My Creations\app\build\generated\res\resValues\debug
-com.example.fileshare.app-packageDebugResources-43 E:\Apps\My Creations\app\build\intermediates\incremental\debug\packageDebugResources\merged.dir
-com.example.fileshare.app-packageDebugResources-44 E:\Apps\My Creations\app\build\intermediates\incremental\debug\packageDebugResources\stripped.dir
-com.example.fileshare.app-merged_res-45 E:\Apps\My Creations\app\build\intermediates\merged_res\debug
-com.example.fileshare.app-debug-46 E:\Apps\My Creations\app\src\debug\res
-com.example.fileshare.app-main-47 E:\Apps\My Creations\app\src\main\res
+com.example.fileshare.app-pngs-41 E:\Apps\My Creations\FileShare\app\build\generated\res\pngs\debug
+com.example.fileshare.app-resValues-42 E:\Apps\My Creations\FileShare\app\build\generated\res\resValues\debug
+com.example.fileshare.app-packageDebugResources-43 E:\Apps\My Creations\FileShare\app\build\intermediates\incremental\debug\packageDebugResources\merged.dir
+com.example.fileshare.app-packageDebugResources-44 E:\Apps\My Creations\FileShare\app\build\intermediates\incremental\debug\packageDebugResources\stripped.dir
+com.example.fileshare.app-merged_res-45 E:\Apps\My Creations\FileShare\app\build\intermediates\merged_res\debug
+com.example.fileshare.app-debug-46 E:\Apps\My Creations\FileShare\app\src\debug\res
+com.example.fileshare.app-main-47 E:\Apps\My Creations\FileShare\app\src\main\res

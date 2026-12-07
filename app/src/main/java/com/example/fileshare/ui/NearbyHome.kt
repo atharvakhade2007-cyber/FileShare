@@ -80,6 +80,16 @@ import com.example.fileshare.ui.theme.LocalGroupedColors
 import com.example.fileshare.ui.theme.PillShape
 import com.example.fileshare.ui.theme.withTabularNumbers
 
+private fun wifiOn(context: Context): Boolean {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return false
+    val network = manager.activeNetwork
+    if (network == null) return false
+    val caps = manager.getNetworkCapabilities(network) ?: return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+}
+
 private fun nearbyPermissions(): List<String> {
     val permissions = mutableListOf<String>()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -139,18 +149,8 @@ fun NearbyHome(
     val direction = AppPreferences.flowDirection.value
     // Received files stay in the PC list, but they are not send candidates here.
     val sendableFiles = queuedFiles.filterNot { it.status == QueuedItem.STATUS_RECEIVED }
-    val shareUris = if (pendingUris.isNotEmpty()) pendingUris else sendableFiles.map { it.contentUri }
+    val shareUris: List<Uri> = if (pendingUris.isNotEmpty()) pendingUris else sendableFiles.map { it.contentUri }
     val nfcAvailable = NfcTapHandshakeManager.isAvailable(context)
-
-    fun wifiOn(): Boolean {
-        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        val network = manager.activeNetwork
-        if (network == null) return false
-        val caps = manager.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }
 
     fun bluetoothOn(): Boolean =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
@@ -188,7 +188,7 @@ fun NearbyHome(
      * over as the fallback transport.
      */
     fun withRadio(action: () -> Unit) {
-        if (wifiOn()) {
+        if (wifiOn(context)) {
             action()
             return
         }
@@ -206,12 +206,17 @@ fun NearbyHome(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         val granted = grants.isNotEmpty() && grants.values.all { it }
-        val action = pendingAction
-        pendingAction = null
-        if (granted) {
-            withRadio(action)
-        } else {
-            viewModel.showMessage("Nearby permissions are required to find other phones.")
+        pendingAction?.let { action ->
+            pendingAction = null
+            if (granted) {
+                withRadio(action)
+            } else {
+                viewModel.showMessage("Nearby permissions are required to find other phones.")
+            }
+        } ?: run {
+            if (granted) {
+                viewModel.showMessage("Nearby permissions are required to find other phones.")
+            }
         }
     }
 
@@ -225,16 +230,20 @@ fun NearbyHome(
         }
     }
 
-    fun beginShare(uris: List<Uri>) {
+    fun beginShare() {
+        val uris = pendingUris
         if (uris.isEmpty()) {
             viewModel.showMessage("Choose at least one file first.")
             return
         }
-        pendingUris = uris
         choosingDevice = true
-        withPermissions { viewModel.startSearch(context) }
+        withPermissions {
+            viewModel.startSearch(context)
+        }
+        pendingUris = emptyList()
     }
 
+    @Suppress("UNCHECKED_CAST")
     fun startNfcTap() {
         val activity = context as? Activity
         if (activity == null) {
@@ -245,11 +254,11 @@ fun NearbyHome(
             viewModel.showMessage("Turn NFC on to share by tap.")
             return
         }
-        if (shareUris.isEmpty()) {
+        if (pendingUris.isEmpty()) {
             viewModel.showMessage("Choose files first, then tap the phones together.")
             return
         }
-        if (!wifiOn() && !bluetoothOn()) {
+        if (!wifiOn(context) && !bluetoothOn()) {
             viewModel.showMessage("Turn on Wi-Fi, or enable Bluetooth, before tapping to share.")
             return
         }
@@ -275,15 +284,15 @@ fun NearbyHome(
         onDispose { (context as? Activity)?.let { NfcTapHandshakeManager.stopReader(it) } }
     }
 
-    val pickLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            pendingUris = uris
-            choosingDevice = true
-            withPermissions { viewModel.startSearch(context) }
+            val pickLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenMultipleDocuments()
+        ) { picked ->
+            if (picked.isNotEmpty()) {
+                pendingUris = picked
+                choosingDevice = true
+                withPermissions { viewModel.startSearch(context) }
+            }
         }
-    }
 
     Column(modifier = modifier) {
         Row(
@@ -312,7 +321,7 @@ fun NearbyHome(
         }
 
         Text(
-            text = if (wifiOn()) {
+            text = if (wifiOn(context)) {
                 "Wi-Fi first: this phone can share nearby over Wi-Fi. Nearby is also available as a fallback."
             } else if (bluetoothOn()) {
                 "Wi-Fi is off. Nearby can still work with Bluetooth and Location, but turn on Wi-Fi for faster phone-to-phone sharing."
@@ -388,6 +397,7 @@ fun NearbyHome(
                                     } else {
                                         "Hold them back to back — tap intro, then share over Wi-Fi or Nearby"
                                     },
+                                    modifier = Modifier,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = grouped.onPill
                                 )
@@ -430,17 +440,18 @@ fun NearbyHome(
                     }
 
                     Button(
-                        onClick = { beginShare(shareUris) },
+                        onClick = { beginShare() },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
                             .height(52.dp),
                         shape = PillShape
                     ) {
                         Text(
                             text = when {
-                                shareUris.isEmpty() -> "Choose files to share"
-                                shareUris.size == 1 -> "Share 1 file"
-                                else -> "Share ${shareUris.size} files"
+                                pendingUris.isEmpty() && sendableFiles.isEmpty() -> "Choose files to share"
+                                pendingUris.size == 1 -> "Share 1 file"
+                                else -> "Share ${pendingUris.size} files"
                             },
                             style = MaterialTheme.typography.labelLarge
                         )
@@ -465,7 +476,6 @@ fun NearbyHome(
                             }
                             TextButton(onClick = {
                                 choosingDevice = false
-                                pendingUris = emptyList()
                                 viewModel.stopSearch()
                             }) { Text("Cancel") }
                         }
@@ -473,9 +483,8 @@ fun NearbyHome(
                             devices = devices,
                             searching = searching,
                             onPick = { device ->
-                                viewModel.sendTo(context, device, shareUris, direction)
+                                viewModel.sendTo(context, device, pendingUris, direction)
                                 choosingDevice = false
-                                pendingUris = emptyList()
                             }
                         )
                     }
@@ -658,8 +667,8 @@ private fun SetupToggle(
     }
 }
 
-@Composable
-private fun TransferRow(transfer: NearbyTransferManager.Transfer) {
+    @Composable
+    private fun TransferRow(transfer: com.example.fileshare.nearby.NearbyTransferManager.Transfer) {
     val grouped = LocalGroupedColors.current
     val outgoing = transfer.direction == NearbyTransferManager.Direction.SEND
     val arrow = when (transfer.flowDirection) {
