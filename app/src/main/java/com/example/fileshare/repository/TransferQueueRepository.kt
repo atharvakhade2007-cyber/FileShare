@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.ThreadLocalRandom
 
 /**
@@ -45,37 +46,73 @@ object TransferQueueRepository {
     @Volatile
     private var appContext: Context? = null
 
+    /**
+     * All disk work (permissions, queue JSON, readability checks) runs here so the main
+     * thread never touches the filesystem or a ContentProvider.
+     */
+    private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "fileshare-queue-io").apply { isDaemon = true }
+    }
+
     /** Loads the persisted queue. Safe to call more than once. */
     fun init(context: Context) {
         if (appContext != null) return
         val ctx = context.applicationContext
         appContext = ctx
-        restore(ctx)
+        val restored = readPersisted(ctx)
+        // Copies made for temporary share grants are kept until the queue entry is
+        // removed. Anything else in the folder is a leftover from a crash.
+        val referencedPaths = restored
+            .mapNotNull { it.contentUri.takeIf { uri -> uri.scheme == "file" }?.path }
+            .toSet()
+        ioExecutor.execute { OutboxStore.prune(ctx, referencedPaths) }
+        if (restored.isEmpty()) return
+        _queue.value = restored
+        revision++
+        // Providers can die between sessions, so drop entries the phone can no longer
+        // read instead of showing downloads that are guaranteed to fail.
+        ioExecutor.execute { validateRestored(ctx, restored) }
     }
 
-    /** Adds an item to the queue and persists it. */
+    /**
+     * Adds an item to the queue and persists it.
+     *
+     * Returns false when the item is already queued, so the caller can delete a
+     * freshly made outbox copy that will not be used.
+     */
     @Synchronized
-    fun enqueue(item: QueuedItem) {
-        persistPermission(item.contentUri)
+    fun enqueue(item: QueuedItem): Boolean {
+        val duplicate = _queue.value.any {
+            it.contentUri == item.contentUri &&
+                (it.status == QueuedItem.STATUS_QUEUED || it.status == QueuedItem.STATUS_DOWNLOADING)
+        }
+        if (duplicate) return false
+
+        ioExecutor.execute { persistPermission(item.contentUri) }
         _queue.value = _queue.value + item
         bump()
+        return true
     }
 
     /** Removes a single item by ID (e.g. after it has been sent). */
     @Synchronized
     fun remove(id: String) {
-        val updated = _queue.value.filterNot { it.id == id }
-        if (updated.size == _queue.value.size) return
-        _queue.value = updated
+        val removed = _queue.value.firstOrNull { it.id == id } ?: return
+        _queue.value = _queue.value.filterNot { it.id == id }
         bump()
+        releaseResourcesIfUnused(removed.contentUri)
     }
 
     /** Clears the entire queue. */
     @Synchronized
     fun clear() {
         if (_queue.value.isEmpty()) return
+        val removed = _queue.value
         _queue.value = emptyList()
         bump()
+        removed.map { it.contentUri }.distinct().forEach { uri ->
+            releaseResourcesIfUnused(uri)
+        }
     }
 
     /** Updates one item's transfer status. */
@@ -111,7 +148,8 @@ object TransferQueueRepository {
 
     private fun bump() {
         revision++
-        persist()
+        val snapshot = _queue.value
+        ioExecutor.execute { persist(snapshot) }
     }
 
     /**
@@ -120,6 +158,7 @@ object TransferQueueRepository {
      */
     private fun persistPermission(uri: Uri) {
         val ctx = appContext ?: return
+        if (uri.scheme != "content") return
         try {
             ctx.contentResolver.takePersistableUriPermission(
                 uri,
@@ -132,11 +171,33 @@ object TransferQueueRepository {
         }
     }
 
-    private fun persist() {
+    private fun releaseResourcesIfUnused(uri: Uri) {
+        ioExecutor.execute {
+            // Check the live queue now, not when the removal was requested: the same
+            // URI may have been added back while this task waited in line.
+            if (_queue.value.any { it.contentUri == uri }) return@execute
+            val ctx = appContext ?: return@execute
+            if (uri.scheme == "content") {
+                try {
+                    ctx.contentResolver.releasePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (e: SecurityException) {
+                    // The provider never granted a persistable permission.
+                } catch (e: Exception) {
+                    Log.d(TAG, "Could not release access for $uri", e)
+                }
+            }
+            OutboxStore.delete(ctx, uri)
+        }
+    }
+
+    private fun persist(items: List<QueuedItem>) {
         val ctx = appContext ?: return
         try {
             val array = JSONArray()
-            for (item in _queue.value) {
+            for (item in items) {
                 array.put(
                     JSONObject()
                         .put("id", item.id)
@@ -147,16 +208,23 @@ object TransferQueueRepository {
                         .put("status", item.status)
                 )
             }
-            File(ctx.filesDir, QUEUE_FILE).writeText(array.toString())
+
+            val target = File(ctx.filesDir, QUEUE_FILE)
+            val temp = File(ctx.filesDir, "$QUEUE_FILE.tmp")
+            temp.writeText(array.toString())
+            if (!temp.renameTo(target)) {
+                target.writeText(array.toString())
+                temp.delete()
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Could not persist the queue", e)
         }
     }
 
-    private fun restore(context: Context) {
-        try {
+    private fun readPersisted(context: Context): List<QueuedItem> {
+        return try {
             val file = File(context.filesDir, QUEUE_FILE)
-            if (!file.exists()) return
+            if (!file.exists()) return emptyList()
             val array = JSONArray(file.readText())
             val items = ArrayList<QueuedItem>(array.length())
             for (index in 0 until array.length()) {
@@ -176,14 +244,38 @@ object TransferQueueRepository {
                         else -> QueuedItem.STATUS_QUEUED
                     }
                 )
-                persistPermission(Uri.parse(uri))
             }
-            if (items.isNotEmpty()) {
-                _queue.value = items
-                revision++
-            }
+            items
         } catch (e: Exception) {
-            Log.w(TAG, "Could not restore the queue", e)
+            Log.w(TAG, "Could not read the persisted queue", e)
+            emptyList()
+        }
+    }
+
+    private fun validateRestored(context: Context, restored: List<QueuedItem>) {
+        val brokenIds = restored
+            .filterNot { isReadable(context, it.contentUri) }
+            .map { it.id }
+            .toSet()
+        if (brokenIds.isEmpty()) return
+
+        val brokenUris = restored.filter { it.id in brokenIds }.map { it.contentUri }
+        synchronized(this) {
+            val stillPresent = _queue.value.any { it.id in brokenIds }
+            if (!stillPresent) return
+            _queue.value = _queue.value.filterNot { it.id in brokenIds }
+            bump()
+        }
+        brokenUris.distinct().forEach { uri -> releaseResourcesIfUnused(uri) }
+        Log.w(TAG, "Removed ${brokenIds.size} unreadable queue item(s) after restore")
+    }
+
+    private fun isReadable(context: Context, uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { true } ?: false
+        } catch (e: Exception) {
+            Log.d(TAG, "Queue item is no longer readable: $uri")
+            false
         }
     }
 

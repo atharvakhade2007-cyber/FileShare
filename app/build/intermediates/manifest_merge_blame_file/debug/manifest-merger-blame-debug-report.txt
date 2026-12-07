@@ -113,7 +113,7 @@
 60-->[androidx.core:core:1.13.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\8d8c0c9474921d1181a2f3e87ebf92a1\transformed\core-1.13.0\AndroidManifest.xml:26:22-94
 61
 62    <application
-62-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:37:5-129:19
+62-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:37:5-130:19
 63        android:allowBackup="true"
 63-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:38:9-35
 64        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
@@ -131,255 +131,257 @@
 71        android:theme="@android:style/Theme.Material.Light.NoActionBar" >
 71-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:43:9-72
 72        <activity
-72-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:45:9-63:20
+72-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:45:9-64:20
 73            android:name="com.example.fileshare.MainActivity"
 73-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:46:13-41
 74            android:exported="true"
 74-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:47:13-36
-75            android:label="@string/app_name" >
+75            android:label="@string/app_name"
 75-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:48:13-45
-76            <intent-filter>
-76-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:49:13-52:29
-77                <action android:name="android.intent.action.MAIN" />
-77-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:50:17-69
-77-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:50:25-66
-78
-79                <category android:name="android.intent.category.LAUNCHER" />
-79-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:51:17-77
-79-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:51:27-74
-80            </intent-filter>
-81            <intent-filter>
-81-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:53:13-57:29
-82                <action android:name="android.intent.action.SEND" />
-82-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:54:17-69
-82-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:54:25-66
-83
-84                <category android:name="android.intent.category.DEFAULT" />
-84-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:55:17-76
-84-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:55:27-73
-85
-86                <data android:mimeType="*/*" />
-86-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:17-48
-86-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:23-45
-87            </intent-filter>
-88            <intent-filter>
-88-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:58:13-62:29
-89                <action android:name="android.intent.action.SEND_MULTIPLE" />
-89-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:59:17-78
-89-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:59:25-75
-90
-91                <category android:name="android.intent.category.DEFAULT" />
-91-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:55:17-76
-91-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:55:27-73
-92
-93                <data android:mimeType="*/*" />
-93-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:17-48
-93-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:23-45
-94            </intent-filter>
-95        </activity>
-96
-97        <!--
-98            Opened by an NFC tap from any app or the home screen. Transparent so the
-99            transfer animation appears over whatever the user was doing.
-100        -->
-101        <activity
-101-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:69:9-82:20
-102            android:name="com.example.fileshare.nfc.TapShareActivity"
-102-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:70:13-49
-103            android:excludeFromRecents="true"
-103-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:71:13-46
-104            android:exported="true"
-104-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:72:13-36
-105            android:launchMode="singleTop"
-105-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:73:13-43
-106            android:noHistory="false"
-106-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:74:13-38
-107            android:theme="@style/TransparentHud" >
-107-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:75:13-50
-108            <intent-filter>
-108-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:76:13-78:29
-109                <action android:name="android.nfc.action.TECH_DISCOVERED" />
-109-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:77:17-77
-109-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:77:25-74
-110            </intent-filter>
-111
-112            <meta-data
-112-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:79:13-81:59
-113                android:name="android.nfc.action.TECH_DISCOVERED"
-113-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:80:17-66
-114                android:resource="@xml/nfc_tech_filter" />
-114-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:81:17-56
-115        </activity>
-116
-117        <!-- Draws the transfer HUD above other apps when the user allowed overlays -->
-118        <service
-118-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:85:9-87:40
-119            android:name="com.example.fileshare.transfer.OverlayHudService"
-119-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:86:13-55
-120            android:exported="false" />
-120-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:87:13-37
-121
-122        <!-- Foreground service hosting the Ktor file-transfer server -->
-123        <service
-123-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:90:9-93:56
-124            android:name="com.example.fileshare.service.FileShareServerService"
-124-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:91:13-59
-125            android:exported="false"
-125-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:92:13-37
-126            android:foregroundServiceType="dataSync" />
-126-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:93:13-53
-127
-128        <!-- Keeps phone-to-phone transfers alive while the screen is off -->
-129        <service
-129-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:96:9-99:56
-130            android:name="com.example.fileshare.nearby.NearbyTransferService"
-130-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:97:13-57
-131            android:exported="false"
-131-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:98:13-37
-132            android:foregroundServiceType="dataSync" />
-132-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:99:13-53
-133
-134        <!-- Serve the tap beacon while another phone touches this one -->
-135        <service
-135-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:102:9-112:19
-136            android:name="com.example.fileshare.nfc.NfcTapHostApduService"
-136-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:103:13-54
-137            android:exported="true"
-137-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:104:13-36
-138            android:permission="android.permission.BIND_NFC_SERVICE" >
-138-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:105:13-69
-139            <intent-filter>
-139-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:106:13-108:29
-140                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
-140-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:107:17-93
-140-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:107:25-90
-141            </intent-filter>
-142
-143            <meta-data
-143-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:109:13-111:55
-144                android:name="android.nfc.cardemulation.host_apdu_service"
-144-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:110:17-75
-145                android:resource="@xml/apduservice" />
-145-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:111:17-52
-146        </service>
-147
-148        <!-- Quick Settings tile next to Bluetooth / Wi-Fi -->
-149        <service
-149-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:115:9-127:19
-150            android:name="com.example.fileshare.discovery.VisibilityTileService"
-150-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:116:13-60
-151            android:exported="true"
-151-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:117:13-36
-152            android:icon="@drawable/ic_stat_fileshare"
-152-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:118:13-55
-153            android:label="FileShare receiving"
-153-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:119:13-48
-154            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" >
-154-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:120:13-77
-155            <intent-filter>
-155-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:121:13-123:29
-156                <action android:name="android.service.quicksettings.action.QS_TILE" />
-156-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:122:17-87
-156-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:122:25-84
-157            </intent-filter>
-158
-159            <meta-data
-159-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:124:13-126:40
-160                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
-160-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:125:17-77
-161                android:value="true" />
-161-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:126:17-37
-162        </service>
-163        <service
-163-->[com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:9:9-214
-164            android:name="com.google.android.gms.nearby.exposurenotification.WakeUpService"
-164-->[com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:9:18-97
-165            android:exported="true"
-165-->[com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:9:98-121
-166            android:permission="com.google.android.gms.nearby.exposurenotification.EXPOSURE_CALLBACK" />
-166-->[com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:9:122-211
-167
-168        <activity
-168-->[com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:5:9-173
-169            android:name="com.google.android.gms.common.api.GoogleApiActivity"
-169-->[com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:5:19-85
-170            android:exported="false"
-170-->[com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:5:146-170
-171            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-171-->[com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:5:86-145
-172
-173        <meta-data
-173-->[com.google.android.gms:play-services-basement:18.4.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\9c562ef6b3110257b8c395b84a9ddd94\transformed\play-services-basement-18.4.0\AndroidManifest.xml:6:9-122
-174            android:name="com.google.android.gms.version"
-174-->[com.google.android.gms:play-services-basement:18.4.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\9c562ef6b3110257b8c395b84a9ddd94\transformed\play-services-basement-18.4.0\AndroidManifest.xml:6:20-65
-175            android:value="@integer/google_play_services_version" />
-175-->[com.google.android.gms:play-services-basement:18.4.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\9c562ef6b3110257b8c395b84a9ddd94\transformed\play-services-basement-18.4.0\AndroidManifest.xml:6:66-119
-176
-177        <provider
-177-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:24:9-32:20
-178            android:name="androidx.startup.InitializationProvider"
-178-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:25:13-67
-179            android:authorities="com.example.fileshare.androidx-startup"
-179-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:26:13-68
-180            android:exported="false" >
-180-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:27:13-37
-181            <meta-data
-181-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:29:13-31:52
-182                android:name="androidx.emoji2.text.EmojiCompatInitializer"
-182-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:30:17-75
-183                android:value="androidx.startup" />
-183-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:31:17-49
-184            <meta-data
-184-->[androidx.lifecycle:lifecycle-process:2.8.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\dc11fd61c90e598d916415e955b7e74d\transformed\lifecycle-process-2.8.0\AndroidManifest.xml:29:13-31:52
-185                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
-185-->[androidx.lifecycle:lifecycle-process:2.8.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\dc11fd61c90e598d916415e955b7e74d\transformed\lifecycle-process-2.8.0\AndroidManifest.xml:30:17-78
-186                android:value="androidx.startup" />
-186-->[androidx.lifecycle:lifecycle-process:2.8.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\dc11fd61c90e598d916415e955b7e74d\transformed\lifecycle-process-2.8.0\AndroidManifest.xml:31:17-49
-187            <meta-data
-187-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:29:13-31:52
-188                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
-188-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:30:17-85
-189                android:value="androidx.startup" />
-189-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:31:17-49
-190        </provider>
-191
-192        <receiver
-192-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:34:9-52:20
-193            android:name="androidx.profileinstaller.ProfileInstallReceiver"
-193-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:35:13-76
-194            android:directBootAware="false"
-194-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:36:13-44
-195            android:enabled="true"
-195-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:37:13-35
-196            android:exported="true"
-196-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:38:13-36
-197            android:permission="android.permission.DUMP" >
-197-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:39:13-57
-198            <intent-filter>
-198-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:40:13-42:29
-199                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
-199-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:41:17-91
-199-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:41:25-88
-200            </intent-filter>
-201            <intent-filter>
-201-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:43:13-45:29
-202                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
-202-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:44:17-85
-202-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:44:25-82
-203            </intent-filter>
-204            <intent-filter>
-204-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:46:13-48:29
-205                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
-205-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:47:17-88
-205-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:47:25-85
-206            </intent-filter>
-207            <intent-filter>
-207-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:49:13-51:29
-208                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
-208-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:50:17-95
-208-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:50:25-92
-209            </intent-filter>
-210        </receiver>
-211    </application>
-212
-213</manifest>
+76            android:launchMode="singleTop" >
+76-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:49:13-43
+77            <intent-filter>
+77-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:50:13-53:29
+78                <action android:name="android.intent.action.MAIN" />
+78-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:51:17-69
+78-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:51:25-66
+79
+80                <category android:name="android.intent.category.LAUNCHER" />
+80-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:52:17-77
+80-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:52:27-74
+81            </intent-filter>
+82            <intent-filter>
+82-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:54:13-58:29
+83                <action android:name="android.intent.action.SEND" />
+83-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:55:17-69
+83-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:55:25-66
+84
+85                <category android:name="android.intent.category.DEFAULT" />
+85-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:17-76
+85-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:27-73
+86
+87                <data android:mimeType="*/*" />
+87-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:57:17-48
+87-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:57:23-45
+88            </intent-filter>
+89            <intent-filter>
+89-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:59:13-63:29
+90                <action android:name="android.intent.action.SEND_MULTIPLE" />
+90-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:60:17-78
+90-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:60:25-75
+91
+92                <category android:name="android.intent.category.DEFAULT" />
+92-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:17-76
+92-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:56:27-73
+93
+94                <data android:mimeType="*/*" />
+94-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:57:17-48
+94-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:57:23-45
+95            </intent-filter>
+96        </activity>
+97
+98        <!--
+99            Opened by an NFC tap from any app or the home screen. Transparent so the
+100            transfer animation appears over whatever the user was doing.
+101        -->
+102        <activity
+102-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:70:9-83:20
+103            android:name="com.example.fileshare.nfc.TapShareActivity"
+103-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:71:13-49
+104            android:excludeFromRecents="true"
+104-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:72:13-46
+105            android:exported="true"
+105-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:73:13-36
+106            android:launchMode="singleTop"
+106-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:74:13-43
+107            android:noHistory="false"
+107-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:75:13-38
+108            android:theme="@style/TransparentHud" >
+108-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:76:13-50
+109            <intent-filter>
+109-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:77:13-79:29
+110                <action android:name="android.nfc.action.TECH_DISCOVERED" />
+110-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:78:17-77
+110-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:78:25-74
+111            </intent-filter>
+112
+113            <meta-data
+113-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:80:13-82:59
+114                android:name="android.nfc.action.TECH_DISCOVERED"
+114-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:81:17-66
+115                android:resource="@xml/nfc_tech_filter" />
+115-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:82:17-56
+116        </activity>
+117
+118        <!-- Draws the transfer HUD above other apps when the user allowed overlays -->
+119        <service
+119-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:86:9-88:40
+120            android:name="com.example.fileshare.transfer.OverlayHudService"
+120-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:87:13-55
+121            android:exported="false" />
+121-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:88:13-37
+122
+123        <!-- Foreground service hosting the Ktor file-transfer server -->
+124        <service
+124-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:91:9-94:56
+125            android:name="com.example.fileshare.service.FileShareServerService"
+125-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:92:13-59
+126            android:exported="false"
+126-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:93:13-37
+127            android:foregroundServiceType="dataSync" />
+127-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:94:13-53
+128
+129        <!-- Keeps phone-to-phone transfers alive while the screen is off -->
+130        <service
+130-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:97:9-100:56
+131            android:name="com.example.fileshare.nearby.NearbyTransferService"
+131-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:98:13-57
+132            android:exported="false"
+132-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:99:13-37
+133            android:foregroundServiceType="dataSync" />
+133-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:100:13-53
+134
+135        <!-- Serve the tap beacon while another phone touches this one -->
+136        <service
+136-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:103:9-113:19
+137            android:name="com.example.fileshare.nfc.NfcTapHostApduService"
+137-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:104:13-54
+138            android:exported="true"
+138-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:105:13-36
+139            android:permission="android.permission.BIND_NFC_SERVICE" >
+139-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:106:13-69
+140            <intent-filter>
+140-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:107:13-109:29
+141                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+141-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:108:17-93
+141-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:108:25-90
+142            </intent-filter>
+143
+144            <meta-data
+144-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:110:13-112:55
+145                android:name="android.nfc.cardemulation.host_apdu_service"
+145-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:111:17-75
+146                android:resource="@xml/apduservice" />
+146-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:112:17-52
+147        </service>
+148
+149        <!-- Quick Settings tile next to Bluetooth / Wi-Fi -->
+150        <service
+150-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:116:9-128:19
+151            android:name="com.example.fileshare.discovery.VisibilityTileService"
+151-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:117:13-60
+152            android:exported="true"
+152-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:118:13-36
+153            android:icon="@drawable/ic_stat_fileshare"
+153-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:119:13-55
+154            android:label="FileShare receiving"
+154-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:120:13-48
+155            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" >
+155-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:121:13-77
+156            <intent-filter>
+156-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:122:13-124:29
+157                <action android:name="android.service.quicksettings.action.QS_TILE" />
+157-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:123:17-87
+157-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:123:25-84
+158            </intent-filter>
+159
+160            <meta-data
+160-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:125:13-127:40
+161                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+161-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:126:17-77
+162                android:value="true" />
+162-->E:\Apps\My Creations\FileShare\app\src\main\AndroidManifest.xml:127:17-37
+163        </service>
+164        <service
+164-->[com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:9:9-214
+165            android:name="com.google.android.gms.nearby.exposurenotification.WakeUpService"
+165-->[com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:9:18-97
+166            android:exported="true"
+166-->[com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:9:98-121
+167            android:permission="com.google.android.gms.nearby.exposurenotification.EXPOSURE_CALLBACK" />
+167-->[com.google.android.gms:play-services-nearby:19.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\89420c5797384d8402796caf4d9df432\transformed\play-services-nearby-19.3.0\AndroidManifest.xml:9:122-211
+168
+169        <activity
+169-->[com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:5:9-173
+170            android:name="com.google.android.gms.common.api.GoogleApiActivity"
+170-->[com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:5:19-85
+171            android:exported="false"
+171-->[com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:5:146-170
+172            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+172-->[com.google.android.gms:play-services-base:18.5.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\0da9c7daa5662dfd7f955f393526eced\transformed\play-services-base-18.5.0\AndroidManifest.xml:5:86-145
+173
+174        <meta-data
+174-->[com.google.android.gms:play-services-basement:18.4.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\9c562ef6b3110257b8c395b84a9ddd94\transformed\play-services-basement-18.4.0\AndroidManifest.xml:6:9-122
+175            android:name="com.google.android.gms.version"
+175-->[com.google.android.gms:play-services-basement:18.4.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\9c562ef6b3110257b8c395b84a9ddd94\transformed\play-services-basement-18.4.0\AndroidManifest.xml:6:20-65
+176            android:value="@integer/google_play_services_version" />
+176-->[com.google.android.gms:play-services-basement:18.4.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\9c562ef6b3110257b8c395b84a9ddd94\transformed\play-services-basement-18.4.0\AndroidManifest.xml:6:66-119
+177
+178        <provider
+178-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:24:9-32:20
+179            android:name="androidx.startup.InitializationProvider"
+179-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:25:13-67
+180            android:authorities="com.example.fileshare.androidx-startup"
+180-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:26:13-68
+181            android:exported="false" >
+181-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:27:13-37
+182            <meta-data
+182-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:29:13-31:52
+183                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+183-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:30:17-75
+184                android:value="androidx.startup" />
+184-->[androidx.emoji2:emoji2:1.3.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\b05d68c97890fc1eaf6698be3658b7bb\transformed\emoji2-1.3.0\AndroidManifest.xml:31:17-49
+185            <meta-data
+185-->[androidx.lifecycle:lifecycle-process:2.8.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\dc11fd61c90e598d916415e955b7e74d\transformed\lifecycle-process-2.8.0\AndroidManifest.xml:29:13-31:52
+186                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+186-->[androidx.lifecycle:lifecycle-process:2.8.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\dc11fd61c90e598d916415e955b7e74d\transformed\lifecycle-process-2.8.0\AndroidManifest.xml:30:17-78
+187                android:value="androidx.startup" />
+187-->[androidx.lifecycle:lifecycle-process:2.8.0] C:\Users\athar\.gradle\caches\8.14.7\transforms\dc11fd61c90e598d916415e955b7e74d\transformed\lifecycle-process-2.8.0\AndroidManifest.xml:31:17-49
+188            <meta-data
+188-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:29:13-31:52
+189                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+189-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:30:17-85
+190                android:value="androidx.startup" />
+190-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:31:17-49
+191        </provider>
+192
+193        <receiver
+193-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:34:9-52:20
+194            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+194-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:35:13-76
+195            android:directBootAware="false"
+195-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:36:13-44
+196            android:enabled="true"
+196-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:37:13-35
+197            android:exported="true"
+197-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:38:13-36
+198            android:permission="android.permission.DUMP" >
+198-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:39:13-57
+199            <intent-filter>
+199-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:40:13-42:29
+200                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+200-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:41:17-91
+200-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:41:25-88
+201            </intent-filter>
+202            <intent-filter>
+202-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:43:13-45:29
+203                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+203-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:44:17-85
+203-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:44:25-82
+204            </intent-filter>
+205            <intent-filter>
+205-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:46:13-48:29
+206                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+206-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:47:17-88
+206-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:47:25-85
+207            </intent-filter>
+208            <intent-filter>
+208-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:49:13-51:29
+209                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+209-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:50:17-95
+209-->[androidx.profileinstaller:profileinstaller:1.3.1] C:\Users\athar\.gradle\caches\8.14.7\transforms\6d72bb86d56f39a50db2dcc1a3c9796c\transformed\profileinstaller-1.3.1\AndroidManifest.xml:50:25-92
+210            </intent-filter>
+211        </receiver>
+212    </application>
+213
+214</manifest>

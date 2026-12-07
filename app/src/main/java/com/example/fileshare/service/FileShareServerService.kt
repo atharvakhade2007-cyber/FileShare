@@ -8,9 +8,13 @@ import android.app.Service
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.webkit.MimeTypeMap
@@ -36,6 +40,7 @@ import io.ktor.server.response.respond
 import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
+import io.ktor.server.routing.head
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.jvm.javaio.toInputStream
@@ -44,9 +49,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
@@ -92,10 +99,33 @@ class FileShareServerService : Service() {
     /** Wrong-PIN throttling, keyed by client address. */
     private val failedAttempts = ConcurrentHashMap<String, AttemptState>()
 
+    private class ActiveTransfer(
+        val name: String,
+        val outgoing: Boolean,
+        val totalBytes: Long
+    ) {
+        @Volatile
+        var bytes = 0L
+
+        @Volatile
+        var completed = false
+
+        @Volatile
+        var failed = false
+    }
+
     private var stopServerAction: (() -> Unit)? = null
     private var indexHtml: String = "<h1>FileShare</h1><p>Web UI not available.</p>"
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var notificationJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var connectivityManager: ConnectivityManager? = null
+
+    @Volatile
+    private var activeTransfer: ActiveTransfer? = null
+
+    @Volatile
+    private var lastProgressNotify = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -134,6 +164,7 @@ class FileShareServerService : Service() {
             TransferQueueRepository.setServerRunning(true)
             Log.d(TAG, "Server started on port $PORT with PIN ${TransferQueueRepository.sessionPin.value}")
             observePin()
+            observeNetwork()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start server", e)
             TransferQueueRepository.setServerRunning(false)
@@ -150,6 +181,49 @@ class FileShareServerService : Service() {
         }
     }
 
+    /**
+     * The PC URL changes when USB tethering or Wi-Fi comes up. Refresh the notification
+     * on network changes instead of only when the PIN is regenerated.
+     */
+    private fun observeNetwork() {
+        if (networkCallback != null) return
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                updateNotification()
+            }
+
+            override fun onLost(network: Network) {
+                updateNotification()
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities
+            ) {
+                updateNotification()
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+            connectivityManager = manager
+            networkCallback = callback
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not observe network changes", e)
+        }
+    }
+
+    private fun stopObservingNetwork() {
+        val callback = networkCallback ?: return
+        try {
+            connectivityManager?.unregisterNetworkCallback(callback)
+        } catch (_: Exception) {
+        }
+        networkCallback = null
+        connectivityManager = null
+    }
+
     private fun updateNotification() {
         try {
             NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification())
@@ -157,6 +231,42 @@ class FileShareServerService : Service() {
             Log.d(TAG, "Notification permission not granted", e)
         } catch (e: Exception) {
             Log.w(TAG, "Could not update notification", e)
+        }
+    }
+
+    private fun beginTransfer(transfer: ActiveTransfer) {
+        activeTransfer = transfer
+        lastProgressNotify = 0L
+        updateNotification()
+    }
+
+    private fun reportTransferProgress(transfer: ActiveTransfer, bytes: Long) {
+        transfer.bytes = bytes
+        // Another PC request may have replaced this one in the notification.
+        if (activeTransfer !== transfer) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastProgressNotify >= 500L ||
+            (transfer.totalBytes > 0L && bytes >= transfer.totalBytes)
+        ) {
+            lastProgressNotify = now
+            updateNotification()
+        }
+    }
+
+    private fun finishTransfer(transfer: ActiveTransfer, success: Boolean) {
+        transfer.completed = success
+        transfer.failed = !success
+        if (success && transfer.totalBytes > 0L) {
+            transfer.bytes = transfer.totalBytes
+        }
+        if (activeTransfer !== transfer) return
+        updateNotification()
+        serviceScope.launch {
+            delay(3_000L)
+            if (activeTransfer === transfer) {
+                activeTransfer = null
+                updateNotification()
+            }
         }
     }
 
@@ -169,6 +279,8 @@ class FileShareServerService : Service() {
         stopServerAction = null
         notificationJob?.cancel()
         notificationJob = null
+        stopObservingNetwork()
+        activeTransfer = null
         TransferQueueRepository.setServerRunning(false)
         stopForeground(true)
         stopSelf()
@@ -204,6 +316,32 @@ class FileShareServerService : Service() {
                     jsonFor(TransferQueueRepository.queue.value),
                     ContentType.Application.Json
                 )
+            }
+
+            // The web UI validates a download before handing it to the browser, so a
+            // missing/unreadable file is reported as an error instead of being saved as
+            // an error page. HEAD never transfers the file contents.
+            head("/api/download/{id}") {
+                if (!authorize(call)) return@head
+
+                val id = call.parameters["id"]
+                val item = TransferQueueRepository.queue.value.firstOrNull { it.id == id }
+                if (item == null) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@head
+                }
+                val readable = try {
+                    contentResolver.openInputStream(item.contentUri)?.use { true } ?: false
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not open ${item.contentUri}", e)
+                    false
+                }
+                if (!readable) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@head
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respond(HttpStatusCode.OK)
             }
 
             // Stream one file by ID.
@@ -242,13 +380,24 @@ class FileShareServerService : Service() {
                 )
                 call.response.header(HttpHeaders.CacheControl, "no-store")
 
+                // Never emit a wildcard content type such as "*/*"; browsers do not
+                // know what to do with it and the saved file loses its type.
+                val declaredType = item.mimeType
+                    .takeIf { it.isNotBlank() && it != "*/*" && !it.endsWith("/*") }
+                    ?: "application/octet-stream"
                 val contentType = try {
-                    ContentType.parse(item.mimeType.ifBlank { "application/octet-stream" })
+                    ContentType.parse(declaredType)
                 } catch (e: Exception) {
                     ContentType.Application.OctetStream
                 }
 
                 TransferQueueRepository.markStatus(item.id, QueuedItem.STATUS_DOWNLOADING)
+                val transfer = ActiveTransfer(
+                    name = item.fileName,
+                    outgoing = true,
+                    totalBytes = item.sizeBytes
+                )
+                beginTransfer(transfer)
                 var completed = false
                 try {
                     call.respondOutputStream(
@@ -257,13 +406,22 @@ class FileShareServerService : Service() {
                         contentLength = item.sizeBytes.takeIf { it > 0 }
                     ) {
                         stream.use { input ->
-                            input.copyTo(this, bufferSize = BUFFER_SIZE)
+                            val buffer = ByteArray(BUFFER_SIZE)
+                            var sent = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                write(buffer, 0, read)
+                                sent += read
+                                reportTransferProgress(transfer, sent)
+                            }
                         }
                     }
                     completed = true
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to stream ${item.fileName}", e)
                 }
+                finishTransfer(transfer, completed)
 
                 if (completed) {
                     if (AppPreferences.keepAfterDownload(this@FileShareServerService)) {
@@ -285,13 +443,28 @@ class FileShareServerService : Service() {
                 val rawName = call.request.queryParameters["name"]
                     ?: call.request.headers["X-File-Name"]
                     ?: "upload"
+                val totalBytes = call.request.headers[HttpHeaders.ContentLength]
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                    ?: 0L
+                val transfer = ActiveTransfer(
+                    name = sanitizeFileName(rawName),
+                    outgoing = false,
+                    totalBytes = totalBytes
+                )
+                beginTransfer(transfer)
                 val saved = try {
                     val channel = call.receiveChannel()
-                    saveUpload(rawName) { channel.toInputStream() }
+                    saveUpload(rawName) {
+                        ProgressInputStream(channel.toInputStream()) { bytes ->
+                            reportTransferProgress(transfer, bytes)
+                        }
+                    }
                 } catch (e: Exception) {
                     Log.e(TAG, "Upload failed", e)
                     null
                 }
+                finishTransfer(transfer, saved != null)
 
                 if (saved == null) {
                     call.respondText(
@@ -363,16 +536,29 @@ class FileShareServerService : Service() {
         return false
     }
 
+    private fun humanSize(bytes: Long): String = when {
+        bytes <= 0L -> "0 B"
+        bytes >= 1_000_000_000L -> "%.1f GB".format(bytes / 1_000_000_000.0)
+        bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
+        bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
+        else -> "$bytes B"
+    }
+
     /** Minimal JSON encoder so we do not need a serialization plugin. */
     private fun jsonFor(items: List<QueuedItem>): String {
         fun escape(value: String): String = buildString {
             for (ch in value) {
-                when (ch) {
-                    '\\' -> append("\\\\")
-                    '"' -> append("\\\"")
-                    '\n' -> append("\\n")
-                    '\r' -> append("\\r")
-                    '\t' -> append("\\t")
+                when {
+                    ch == '\\' -> append("\\\\")
+                    ch == '"' -> append("\\\"")
+                    ch == '\n' -> append("\\n")
+                    ch == '\r' -> append("\\r")
+                    ch == '\t' -> append("\\t")
+                    ch < ' ' -> {
+                        append("\\u")
+                        append(ch.code.toString(16).padStart(4, '0'))
+                    }
+
                     else -> append(ch)
                 }
             }
@@ -476,6 +662,32 @@ class FileShareServerService : Service() {
         return candidate
     }
 
+    /** Counts bytes as the upload is saved so the notification can show progress. */
+    private class ProgressInputStream(
+        input: InputStream,
+        private val onBytes: (Long) -> Unit
+    ) : FilterInputStream(input) {
+        private var total = 0L
+
+        override fun read(): Int {
+            val byte = super.read()
+            if (byte >= 0) {
+                total++
+                onBytes(total)
+            }
+            return byte
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            val read = super.read(buffer, offset, length)
+            if (read > 0) {
+                total += read
+                onBytes(total)
+            }
+            return read
+        }
+    }
+
     private fun loadAsset(name: String): String? = try {
         assets.open(name).bufferedReader().use { it.readText() }
     } catch (e: Exception) {
@@ -511,26 +723,77 @@ class FileShareServerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val pin = TransferQueueRepository.sessionPin.value
-        val ip = NetworkMonitor(this).currentStatus().ipAddress
-        val url = ip?.let { "http://$it:$PORT" }
-        val title = url ?: "FileShare is waiting for a network"
-        val text = if (url != null) "PIN $pin  •  open this link on your PC" else "Connect to Wi-Fi or USB tethering"
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$title\n$text"))
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(com.example.fileshare.R.drawable.ic_stat_fileshare)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setContentIntent(openApp)
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 "Stop server",
                 stopIntent
             )
-            .build()
+
+        val transfer = activeTransfer
+        if (transfer != null) {
+            val percent = if (transfer.totalBytes > 0L) {
+                ((transfer.bytes * 100L) / transfer.totalBytes).toInt().coerceIn(0, 100)
+            } else {
+                0
+            }
+            val title = when {
+                transfer.failed -> "Transfer failed"
+                transfer.completed ->
+                    if (transfer.outgoing) "File sent to PC" else "File received from PC"
+
+                transfer.outgoing -> "Sending to PC"
+                else -> "Receiving from PC"
+            }
+            val text = when {
+                transfer.failed -> "${transfer.name} · tap to open FileShare"
+                transfer.completed ->
+                    if (transfer.outgoing) {
+                        "${transfer.name} · saved on your PC"
+                    } else {
+                        "${transfer.name} · saved to Downloads/FileShare"
+                    }
+
+                transfer.totalBytes > 0L ->
+                    "${transfer.name} · $percent% · " +
+                        "${humanSize(transfer.bytes)} of ${humanSize(transfer.totalBytes)}"
+
+                else -> "${transfer.name} · ${humanSize(transfer.bytes)}"
+            }
+            builder
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText("$title\n$text"))
+
+            when {
+                transfer.failed -> builder.setProgress(0, 0, false)
+                transfer.completed -> builder.setProgress(100, 100, false)
+                transfer.totalBytes <= 0L -> builder.setProgress(0, 0, true)
+                else -> builder.setProgress(100, percent, false)
+            }
+        } else {
+            val pin = TransferQueueRepository.sessionPin.value
+            val ip = NetworkMonitor(this).currentStatus().ipAddress
+            val url = ip?.let { "http://$it:$PORT" }
+            val title = url ?: "FileShare is waiting for a network"
+            val text = if (url != null) {
+                "PIN $pin  •  open this link on your PC"
+            } else {
+                "Connect to Wi-Fi or USB tethering"
+            }
+            builder
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText("$title\n$text"))
+                .setProgress(0, 0, false)
+        }
+
+        return builder.build()
     }
 
     override fun onDestroy() {
@@ -541,6 +804,8 @@ class FileShareServerService : Service() {
         stopServerAction = null
         notificationJob?.cancel()
         notificationJob = null
+        stopObservingNetwork()
+        activeTransfer = null
         serviceScope.cancel()
         TransferQueueRepository.setServerRunning(false)
         super.onDestroy()

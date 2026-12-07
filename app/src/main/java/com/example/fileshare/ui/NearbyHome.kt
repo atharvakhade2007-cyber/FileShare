@@ -147,15 +147,24 @@ fun NearbyHome(
     }
 
     val direction = AppPreferences.flowDirection.value
-    // Received files stay in the PC list, but they are not send candidates here.
-    val sendableFiles = queuedFiles.filterNot { it.status == QueuedItem.STATUS_RECEIVED }
-    val shareUris: List<Uri> = if (pendingUris.isNotEmpty()) pendingUris else sendableFiles.map { it.contentUri }
+    // Only files that still need to be sent are candidates. Already sent or received
+    // entries stay in the PC list but must not be re-sent by accident.
+    val sendableFiles = queuedFiles.filter { it.status == QueuedItem.STATUS_QUEUED }
+    val shareUris: List<Uri> = if (pendingUris.isNotEmpty()) {
+        pendingUris
+    } else {
+        sendableFiles.map { it.contentUri }
+    }
     val nfcAvailable = NfcTapHandshakeManager.isAvailable(context)
 
-    fun bluetoothOn(): Boolean =
+    // BluetoothAdapter.isEnabled() throws SecurityException on Android 12+ until
+    // BLUETOOTH_CONNECT is granted, so this must never be called unguarded from
+    // composition or a click handler that runs before the permission prompt.
+    fun bluetoothOn(): Boolean = runCatching {
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
             ?.adapter
-            ?.isEnabled != false
+            ?.isEnabled
+    }.getOrNull() ?: false
 
     val bluetoothLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -188,16 +197,17 @@ fun NearbyHome(
      * over as the fallback transport.
      */
     fun withRadio(action: () -> Unit) {
-        if (wifiOn(context)) {
-            action()
-            return
+        // Wi-Fi is preferred, but Nearby still needs Bluetooth to advertise and find the
+        // other phone. Wi-Fi alone is not enough, so never skip the Bluetooth prompt.
+        if (!wifiOn(context)) {
+            viewModel.showMessage(
+                "Wi-Fi is off. Nearby still works, but turn on Wi-Fi for the fastest phone-to-phone link."
+            )
         }
         if (bluetoothOn()) {
             action()
             return
         }
-        // Prefer the Wi-Fi-first path. If the user wants Nearby instead, they can enable
-        // both Bluetooth and the location-derived Nearby permission on older API levels.
         pendingAction = action
         bluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
     }
@@ -214,7 +224,7 @@ fun NearbyHome(
                 viewModel.showMessage("Nearby permissions are required to find other phones.")
             }
         } ?: run {
-            if (granted) {
+            if (!granted) {
                 viewModel.showMessage("Nearby permissions are required to find other phones.")
             }
         }
@@ -231,8 +241,7 @@ fun NearbyHome(
     }
 
     fun beginShare() {
-        val uris = pendingUris
-        if (uris.isEmpty()) {
+        if (shareUris.isEmpty()) {
             viewModel.showMessage("Choose at least one file first.")
             return
         }
@@ -240,7 +249,8 @@ fun NearbyHome(
         withPermissions {
             viewModel.startSearch(context)
         }
-        pendingUris = emptyList()
+        // Keep the selection until a device is picked. Clearing it here made the
+        // device list send an empty URI list.
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -254,7 +264,7 @@ fun NearbyHome(
             viewModel.showMessage("Turn NFC on to share by tap.")
             return
         }
-        if (pendingUris.isEmpty()) {
+        if (shareUris.isEmpty()) {
             viewModel.showMessage("Choose files first, then tap the phones together.")
             return
         }
@@ -267,7 +277,7 @@ fun NearbyHome(
             onName = { name ->
                 nfcListening = false
                 NfcTapHandshakeManager.stopReader(activity)
-                viewModel.connectFromTap(context, name, direction)
+                viewModel.connectFromTap(context, name, direction, shareUris)
             },
             onNothing = {
                 nfcListening = false
@@ -449,9 +459,9 @@ fun NearbyHome(
                     ) {
                         Text(
                             text = when {
-                                pendingUris.isEmpty() && sendableFiles.isEmpty() -> "Choose files to share"
-                                pendingUris.size == 1 -> "Share 1 file"
-                                else -> "Share ${pendingUris.size} files"
+                                shareUris.isEmpty() -> "Choose files to share"
+                                shareUris.size == 1 -> "Share 1 file"
+                                else -> "Share ${shareUris.size} files"
                             },
                             style = MaterialTheme.typography.labelLarge
                         )
@@ -483,7 +493,8 @@ fun NearbyHome(
                             devices = devices,
                             searching = searching,
                             onPick = { device ->
-                                viewModel.sendTo(context, device, pendingUris, direction)
+                                viewModel.sendTo(context, device, shareUris, direction)
+                                pendingUris = emptyList()
                                 choosingDevice = false
                             }
                         )

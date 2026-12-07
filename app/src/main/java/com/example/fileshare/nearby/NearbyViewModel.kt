@@ -54,10 +54,11 @@ class NearbyViewModel : ViewModel() {
     fun connectFromTap(
         context: Context,
         advertisedName: String,
-        direction: TransferFlowDirection
+        direction: TransferFlowDirection,
+        uris: List<Uri> = emptyList()
     ) {
         NearbyTransferService.start(context)
-        NearbyTransferManager.connectFromTap(context, advertisedName, direction)
+        NearbyTransferManager.connectFromTap(context, advertisedName, direction, uris)
     }
 
     fun accept(context: Context, request: NearbyTransferManager.IncomingRequest) {

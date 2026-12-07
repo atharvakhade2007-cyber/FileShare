@@ -850,12 +850,16 @@
 
     /* ---------------- downloads ---------------- */
 
-    async function downloadOne(file) {
+    function downloadUrl(file) {
+        return "/api/download/" + encodeURIComponent(file.id) + "?" + pinQuery();
+    }
+
+    async function verifyDownload(file) {
         try {
-            const response = await fetch(
-                "/api/download/" + encodeURIComponent(file.id) + "?" + pinQuery(),
-                { cache: "no-store" }
-            );
+            const response = await fetch(downloadUrl(file), {
+                method: "HEAD",
+                cache: "no-store"
+            });
 
             if (response.status === 401) {
                 requirePin("The PIN changed. Enter the new PIN from the app.");
@@ -865,21 +869,23 @@
                 toast("Could not download " + file.fileName + " (HTTP " + response.status + ")", "error");
                 return false;
             }
-
-            const blob = await response.blob();
-            const url = URL.createObjectURL(blob);
-            const anchor = document.createElement("a");
-            anchor.href = url;
-            anchor.download = file.fileName || "download";
-            document.body.appendChild(anchor);
-            anchor.click();
-            anchor.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 20000);
             return true;
         } catch (error) {
             toast("Download failed: " + error.message, "error");
             return false;
         }
+    }
+
+    function startDownload(file) {
+        // Let the browser stream straight to disk. Fetching into a Blob first would
+        // buffer the whole file in memory and break on large videos.
+        const anchor = document.createElement("a");
+        anchor.href = downloadUrl(file);
+        anchor.download = file.fileName || "download";
+        anchor.rel = "noopener";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
     }
 
     async function downloadFiles(list) {
@@ -890,21 +896,36 @@
         progressWrap.hidden = false;
         progressFill.style.width = "0%";
 
-        let done = 0;
+        let started = 0;
+        let failed = 0;
         for (const file of list) {
             progressText.textContent =
-                "Downloading " + (done + 1) + " of " + list.length + " \u00b7 " + file.fileName;
-            progressFill.style.width = Math.round((done / list.length) * 100) + "%";
-            await downloadOne(file);
-            done++;
-            progressFill.style.width = Math.round((done / list.length) * 100) + "%";
+                "Preparing " + (started + failed + 1) + " of " + list.length + " \u00b7 " + file.fileName;
+            const ok = await verifyDownload(file);
+            if (ok) {
+                startDownload(file);
+                started++;
+                // A short gap lets the browser queue each download instead of dropping
+                // all but the first one.
+                await new Promise((resolve) => setTimeout(resolve, 300));
+            } else {
+                failed++;
+                if (!state.pin) break;
+            }
+            progressFill.style.width =
+                Math.round(((started + failed) / list.length) * 100) + "%";
         }
 
-        progressText.textContent = "Finished " + list.length + (list.length === 1 ? " file" : " files");
+        progressText.textContent = failed
+            ? "Started " + started + " of " + list.length + " \u00b7 " + failed + " failed"
+            : "Started " + started + (started === 1 ? " download" : " downloads");
+        if (started > 1) {
+            toast("Allow multiple downloads if your browser asks.", "");
+        }
         state.downloading = false;
         state.selected.clear();
 
-        setTimeout(() => { progressWrap.hidden = true; }, 1400);
+        setTimeout(() => { progressWrap.hidden = true; }, 2400);
         await fetchFiles(true);
         updateToolbar();
     }

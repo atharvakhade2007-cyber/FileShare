@@ -36,12 +36,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.fileshare.model.QueuedItem
 import com.example.fileshare.nearby.NearbyTransferManager
 import com.example.fileshare.nearby.NearbyTransferService
 import com.example.fileshare.prefs.AppPreferences
 import com.example.fileshare.repository.TransferQueueRepository
 import com.example.fileshare.transfer.AmbientBackdrop
 import com.example.fileshare.transfer.DirectionalTransferOverlay
+import com.example.fileshare.transfer.TransferSession
 import com.example.fileshare.ui.theme.FileShareTheme
 import com.example.fileshare.ui.theme.LocalGroupedColors
 import com.example.fileshare.ui.theme.LocalTransferGlowColors
@@ -83,8 +85,23 @@ class TapShareActivity : ComponentActivity() {
             FileShareTheme {
                 LaunchedEffect(started) {
                     if (!started) return@LaunchedEffect
-                    // The overlay dismisses the session when the animation is over.
-                    while (NearbyTransferManager.session.value != null) delay(200)
+                    // The overlay dismisses the session when the animation is over. The
+                    // manager already times out handshakes and stalled transfers, so only
+                    // guard against a connection that never leaves HANDSHAKING. Do not
+                    // put a fixed deadline on FLOWING: large files legitimately take
+                    // longer than a couple of minutes.
+                    val handshakeDeadline = System.currentTimeMillis() + 140_000L
+                    while (true) {
+                        val session = NearbyTransferManager.session.value ?: break
+                        if (session.phase == TransferSession.Phase.HANDSHAKING &&
+                            System.currentTimeMillis() >= handshakeDeadline
+                        ) {
+                            NearbyTransferManager.showMessage("The transfer timed out.")
+                            NearbyTransferManager.dismissSession(session.id)
+                            break
+                        }
+                        delay(200)
+                    }
                     finish()
                 }
 
@@ -136,7 +153,12 @@ class TapShareActivity : ComponentActivity() {
                     return@runOnUiThread
                 }
                 targetName = name
-                val queued = TransferQueueRepository.queue.value.map { it.contentUri }
+                // A tap sends only files that still need to go out. SENT and RECEIVED
+                // entries stay in the queue for the PC list but must not be re-sent
+                // without the user choosing them.
+                val queued = TransferQueueRepository.queue.value
+                    .filter { it.status == QueuedItem.STATUS_QUEUED }
+                    .map { it.contentUri }
                 if (queued.isEmpty()) {
                     phase.value = TapPhase.CHOOSE
                 } else {

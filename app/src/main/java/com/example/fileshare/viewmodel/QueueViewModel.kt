@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.fileshare.model.QueuedItem
 import com.example.fileshare.network.NetworkMonitor
 import com.example.fileshare.prefs.AppPreferences
+import com.example.fileshare.repository.OutboxStore
 import com.example.fileshare.repository.TransferQueueRepository
 import com.example.fileshare.service.FileShareServerService
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * ViewModel for the share queue and the embedded Ktor server.
@@ -47,6 +49,9 @@ class QueueViewModel : ViewModel() {
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var connectivityManager: ConnectivityManager? = null
+
+    /** Original URIs being imported, so two quick shares cannot race into two copies. */
+    private val pendingShares = mutableSetOf<String>()
 
     /**
      * Replaces the old 5 second polling loop: the platform tells us when the network
@@ -102,12 +107,27 @@ class QueueViewModel : ViewModel() {
 
     /** Reads metadata from a content URI and adds the file to the queue. */
     fun enqueue(context: Context, uri: Uri, mimeType: String?) {
+        val key = uri.toString()
+        if (key in pendingShares) return
+        if (TransferQueueRepository.queue.value.any { it.contentUri == uri }) return
+
+        pendingShares += key
         val appContext = context.applicationContext
         viewModelScope.launch {
-            val item = withContext(Dispatchers.IO) {
-                readMetadata(appContext, uri, mimeType)
+            try {
+                val item = withContext(Dispatchers.IO) {
+                    readMetadata(appContext, uri, mimeType)
+                }
+                val added = TransferQueueRepository.enqueue(item)
+                if (!added) {
+                    // The same file was already queued; discard the copy made for it.
+                    withContext(Dispatchers.IO) {
+                        OutboxStore.delete(appContext, item.contentUri)
+                    }
+                }
+            } finally {
+                pendingShares -= key
             }
-            TransferQueueRepository.enqueue(item)
         }
     }
 
@@ -189,19 +209,33 @@ class QueueViewModel : ViewModel() {
             Log.w(TAG, "Could not read metadata for $uri", e)
         }
 
-        val type = mimeType
-            ?: try {
-                context.contentResolver.getType(uri)
-            } catch (e: Exception) {
-                null
-            }
+        // Share sheets often send "*/*" or "image/*". Prefer the concrete type the
+        // provider reports for this URI, and never store a wildcard in the queue.
+        val resolvedType = try {
+            context.contentResolver.getType(uri)
+        } catch (e: Exception) {
+            null
+        }
+        val type = (resolvedType ?: mimeType)
+            ?.takeIf { it.isNotBlank() && it != "*/*" && !it.endsWith("/*") }
             ?: "application/octet-stream"
+
+        // Share intents usually grant only temporary access. Keep a private copy so
+        // the queue still works after the task or process goes away.
+        var storedUri = uri
+        if (!OutboxStore.retainAccess(context, uri)) {
+            val copy = OutboxStore.copy(context, uri, name)
+            if (copy != null) {
+                storedUri = copy
+                copy.path?.let { path -> size = File(path).length() }
+            }
+        }
 
         return QueuedItem(
             fileName = name,
             mimeType = type,
             sizeBytes = size,
-            contentUri = uri
+            contentUri = storedUri
         )
     }
 

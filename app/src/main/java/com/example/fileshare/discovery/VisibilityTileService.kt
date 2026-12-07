@@ -117,10 +117,10 @@ class VisibilityTileService : TileService() {
     }
 
     @Suppress("DEPRECATION")
-    private fun bluetoothEnabled(): Boolean {
+    private fun bluetoothEnabled(): Boolean = runCatching {
         val manager = getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
-        return manager?.adapter?.isEnabled != false
-    }
+        manager?.adapter?.isEnabled
+    }.getOrNull() ?: false
 
     private fun openApp() {
         val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

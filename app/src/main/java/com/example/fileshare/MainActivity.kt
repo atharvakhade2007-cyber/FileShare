@@ -41,13 +41,16 @@ class MainActivity : ComponentActivity() {
         TransferQueueRepository.init(this)
 
         requestNotificationPermissionIfNeeded()
-        handleShareIntent(intent)
         viewModel.startNetworkMonitoring(this)
 
         // Start the embedded server on a fresh launch so the PC can connect without
         // an extra tap. Skipped after rotation/restore, and when the user turned
         // auto-start off.
         if (savedInstanceState == null) {
+            handleShareIntent(intent)
+            // Consume the share intent: Android re-delivers the original intent after a
+            // configuration change, which would enqueue the same files again.
+            setIntent(Intent(this, MainActivity::class.java))
             viewModel.startServerIfAutoStart(this)
         }
 
@@ -81,6 +84,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+        // A singleTop activity receives later shares here; consume the intent so a
+        // process/activity recreation cannot replay the same files.
+        setIntent(Intent(this, MainActivity::class.java))
     }
 
     private fun requestNotificationPermissionIfNeeded() {
