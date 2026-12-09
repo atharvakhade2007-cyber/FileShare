@@ -36,11 +36,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.fileshare.discovery.VisibilityTileService
 import com.example.fileshare.model.QueuedItem
+import com.example.fileshare.nearby.NearbyFileStore
 import com.example.fileshare.nearby.NearbyTransferManager
 import com.example.fileshare.nearby.NearbyViewModel
 import com.example.fileshare.nfc.NfcTapHandshakeManager
@@ -79,6 +82,7 @@ import com.example.fileshare.ui.theme.AppMotion
 import com.example.fileshare.ui.theme.LocalGroupedColors
 import com.example.fileshare.ui.theme.PillShape
 import com.example.fileshare.ui.theme.withTabularNumbers
+import kotlinx.coroutines.delay
 
 private fun wifiOn(context: Context): Boolean {
     val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -133,12 +137,29 @@ fun NearbyHome(
     val message by viewModel.message.collectAsState()
     val autoAccept by viewModel.autoAccept.collectAsState()
     val animationOverApps by AppPreferences.overlayAnimation.collectAsState()
+    val displayName by viewModel.displayName.collectAsState()
+    val trustedPeers by viewModel.trustedPeers.collectAsState()
+    val autoHideVisible by viewModel.autoHideVisible.collectAsState()
+    val skipIdentical by viewModel.skipIdenticalFiles.collectAsState()
 
     var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var choosingDevice by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var nfcListening by remember { mutableStateOf(false) }
     var showSetup by remember { mutableStateOf(false) }
+    var showNameEditor by remember { mutableStateOf(false) }
+    var nameDraft by remember { mutableStateOf("") }
+
+    // The setup sheet polls the radio/permission state so a row turns green as soon as
+    // the user comes back from a system settings screen.
+    var setupTick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { AppPreferences.ensureLoaded(context) }
+    LaunchedEffect(showSetup) {
+        while (showSetup) {
+            delay(1200)
+            setupTick++
+        }
+    }
 
     val listState = rememberLazyListState()
     LaunchedEffect(choosingDevice) {
@@ -362,7 +383,7 @@ fun NearbyHome(
                         ) {
                             SectionLabel("This phone")
                             Text(
-                                text = deviceName(),
+                                text = localName(displayName),
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -506,11 +527,21 @@ fun NearbyHome(
                 item {
                     GroupedSurface {
                         Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                            Text(
-                                text = "Recent",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Recent",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(start = 16.dp, top = 8.dp, bottom = 8.dp)
+                                )
+                                TextButton(onClick = { viewModel.clearHistory() }) {
+                                    Text("Clear")
+                                }
+                            }
                             transfers.takeLast(8).forEachIndexed { index, transfer ->
                                 if (index > 0) {
                                     HorizontalDivider(
@@ -555,6 +586,123 @@ fun NearbyHome(
                     text = "Setup",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.SemiBold
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("This phone's name", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = localName(displayName),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = grouped.onPill
+                        )
+                    }
+                    TextButton(onClick = {
+                        nameDraft = displayName.ifBlank { localName(displayName) }
+                        showNameEditor = true
+                    }) { Text("Edit") }
+                }
+
+                val diagnostics = remember(setupTick) { diagnosticsFor(context) }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Readiness",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = grouped.onPill
+                    )
+                    SetupStatusRow(
+                        title = "Nearby permissions",
+                        detail = if (diagnostics.permissionsOk) "Granted" else "Missing",
+                        ok = diagnostics.permissionsOk,
+                        actionLabel = if (diagnostics.permissionsOk) null else "Grant",
+                        onAction = if (diagnostics.permissionsOk) null else ({ withPermissions { } })
+                    )
+                    SetupStatusRow(
+                        title = "Bluetooth",
+                        detail = if (diagnostics.bluetoothOk) "On" else "Off",
+                        ok = diagnostics.bluetoothOk,
+                        actionLabel = if (diagnostics.bluetoothOk) null else "Turn on",
+                        onAction = if (diagnostics.bluetoothOk) null else ({ withRadio { } })
+                    )
+                    SetupStatusRow(
+                        title = "Location services",
+                        detail = if (diagnostics.locationOk) "On" else "Off",
+                        ok = diagnostics.locationOk,
+                        actionLabel = if (diagnostics.locationOk) null else "Open",
+                        onAction = if (diagnostics.locationOk) null else ({
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        })
+                    )
+                    SetupStatusRow(
+                        title = "Wi-Fi",
+                        detail = if (diagnostics.wifiOk) "On" else "Off",
+                        ok = diagnostics.wifiOk,
+                        actionLabel = if (diagnostics.wifiOk) null else "Open",
+                        onAction = if (diagnostics.wifiOk) null else ({
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_WIFI_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        })
+                    )
+                    SetupStatusRow(
+                        title = "Google Play services",
+                        detail = if (diagnostics.playServicesOk) "Installed" else "Missing",
+                        ok = diagnostics.playServicesOk,
+                        actionLabel = null,
+                        onAction = null
+                    )
+                }
+
+                HorizontalDivider(color = grouped.hairline)
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Remembered phones",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = if (trustedPeers.isEmpty()) {
+                            "None yet. Each new phone shows a code once."
+                        } else {
+                            "${trustedPeers.size} phone${if (trustedPeers.size == 1) "" else "s"} " +
+                                "skip the code prompt: ${trustedPeers.take(3).joinToString(", ")}" +
+                                if (trustedPeers.size > 3) "…" else ""
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = grouped.onPill
+                    )
+                    if (trustedPeers.isNotEmpty()) {
+                        TextButton(
+                            onClick = { viewModel.forgetTrustedPeers(context) },
+                            contentPadding = PaddingValues(0.dp)
+                        ) { Text("Forget remembered phones") }
+                    }
+                }
+
+                SetupToggle(
+                    title = "Hide when idle",
+                    subtitle = "Switch Visible off after 5 minutes without a transfer",
+                    checked = autoHideVisible,
+                    onCheckedChange = { viewModel.setAutoHideVisible(context, it) }
+                )
+
+                SetupToggle(
+                    title = "Skip identical copies",
+                    subtitle = "Don't save a file again when exactly the same bytes already arrived",
+                    checked = skipIdentical,
+                    onCheckedChange = { viewModel.setSkipIdenticalFiles(context, it) }
                 )
 
                 SetupToggle(
@@ -611,9 +759,101 @@ fun NearbyHome(
             }
         }
     }
+
+    if (showNameEditor) {
+        AlertDialog(
+            onDismissRequest = { showNameEditor = false },
+            title = { Text("Phone name") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = { if (it.length <= 24) nameDraft = it },
+                        singleLine = true,
+                        label = { Text("Shown to nearby phones") }
+                    )
+                    Text(
+                        text = "Leave empty to use the phone model (${Build.MODEL ?: "Android"}).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = grouped.onPill
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.renameSelf(context, nameDraft)
+                    showNameEditor = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNameEditor = false }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
-private fun deviceName(): String = Build.MODEL?.trim().orEmpty().ifBlank { "Android phone" }
+private fun localName(displayName: String): String =
+    displayName.ifBlank { Build.MODEL?.trim().orEmpty().ifBlank { "Android phone" } }
+
+/** Snapshot of everything phone-to-phone sharing needs, for the setup checklist. */
+private class SetupDiagnostics(
+    val permissionsOk: Boolean,
+    val bluetoothOk: Boolean,
+    val locationOk: Boolean,
+    val wifiOk: Boolean,
+    val playServicesOk: Boolean
+)
+
+private fun diagnosticsFor(context: Context): SetupDiagnostics {
+    val bluetooth = runCatching {
+        (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
+            ?.adapter
+            ?.isEnabled
+    }.getOrNull() ?: false
+    val location = runCatching {
+        Settings.Secure.getInt(context.contentResolver, Settings.Secure.LOCATION_MODE, 0) != 0
+    }.getOrDefault(false)
+    val playServices = runCatching {
+        context.packageManager.getPackageInfo("com.google.android.gms", 0) != null
+    }.getOrDefault(false)
+    return SetupDiagnostics(
+        permissionsOk = missingNearbyPermissions(context).isEmpty(),
+        bluetoothOk = bluetooth,
+        locationOk = location,
+        wifiOk = wifiOn(context),
+        playServicesOk = playServices
+    )
+}
+
+@Composable
+private fun SetupStatusRow(
+    title: String,
+    detail: String,
+    ok: Boolean,
+    actionLabel: String?,
+    onAction: (() -> Unit)?
+) {
+    val grouped = LocalGroupedColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(if (ok) grouped.success else MaterialTheme.colorScheme.error)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = grouped.onPill)
+        }
+        if (actionLabel != null && onAction != null) {
+            TextButton(onClick = onAction) { Text(actionLabel) }
+        }
+    }
+}
 
 @Composable
 private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
@@ -700,9 +940,15 @@ private fun SetupToggle(
         else -> grouped.brand
     }
 
+    val context = LocalContext.current
+    val openable = transfer.savedUri != null && transfer.state == NearbyTransferManager.State.DONE
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (openable) Modifier.clickable { openSavedFile(context, transfer) }
+                else Modifier
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -724,10 +970,31 @@ private fun SetupToggle(
             )
         }
         Text(
-            text = state,
+            text = transfer.note ?: state,
             style = MaterialTheme.typography.labelMedium,
-            color = stateColor
+            color = if (transfer.note != null) grouped.onPill else stateColor
         )
+    }
+}
+
+/** Opens a finished transfer in whatever app handles its type. */
+private fun openSavedFile(
+    context: Context,
+    transfer: NearbyTransferManager.Transfer
+) {
+    val uri = transfer.savedUri ?: return
+    if (uri.scheme != "content") {
+        NearbyTransferManager.showMessage("Open ${transfer.fileName} from Downloads/FileShare.")
+        return
+    }
+    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        ?: NearbyFileStore.mimeFor(transfer.fileName)
+    val intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    val opened = runCatching { context.startActivity(intent) }.isSuccess
+    if (!opened) {
+        NearbyTransferManager.showMessage("No app can open ${transfer.fileName}.")
     }
 }
 

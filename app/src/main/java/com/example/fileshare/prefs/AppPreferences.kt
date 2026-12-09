@@ -1,10 +1,13 @@
 package com.example.fileshare.prefs
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.example.fileshare.transfer.TransferFlowDirection
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 
     /**
      * Persisted user settings, backed by SharedPreferences and exposed as StateFlows
@@ -21,6 +24,16 @@ import kotlinx.coroutines.flow.asStateFlow
     private const val KEY_NEARBY_AUTO_ACCEPT = "nearby_auto_accept"
     private const val KEY_FLOW_DIRECTION = "flow_direction"
     private const val KEY_OVERLAY_ANIMATION = "overlay_animation"
+    private const val KEY_DISPLAY_NAME = "display_name"
+    private const val KEY_TRUSTED_PEERS = "trusted_peers"
+    private const val KEY_AUTO_HIDE_VISIBLE = "auto_hide_visible"
+    private const val KEY_SKIP_IDENTICAL = "skip_identical"
+
+    /** How long an accepted phone keeps skipping the confirmation prompt. */
+    private const val TRUST_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
+
+    /** A phone that was accepted before, so its next send needs no code check. */
+    private class TrustedPeer(val name: String, val at: Long)
 
     /** Server starts by default so the PC can connect without an extra tap. */
     private val _autoStartServer = MutableStateFlow(true)
@@ -42,6 +55,22 @@ import kotlinx.coroutines.flow.asStateFlow
     private val _overlayAnimation = MutableStateFlow(true)
     val overlayAnimation: StateFlow<Boolean> = _overlayAnimation.asStateFlow()
 
+    /** Name other phones see; blank means "use the phone model". */
+    private val _displayName = MutableStateFlow("")
+    val displayName: StateFlow<String> = _displayName.asStateFlow()
+
+    /** Phones accepted before, newest first, so repeat sends skip the code prompt. */
+    private val _trustedPeers = MutableStateFlow<List<String>>(emptyList())
+    val trustedPeers: StateFlow<List<String>> = _trustedPeers.asStateFlow()
+
+    /** When on, "Visible" switches itself off after five idle minutes. */
+    private val _autoHideVisible = MutableStateFlow(true)
+    val autoHideVisible: StateFlow<Boolean> = _autoHideVisible.asStateFlow()
+
+    /** When on, an incoming file identical to one already received is not saved again. */
+    private val _skipIdenticalFiles = MutableStateFlow(true)
+    val skipIdenticalFiles: StateFlow<Boolean> = _skipIdenticalFiles.asStateFlow()
+
     @Volatile
     private var loaded = false
 
@@ -53,6 +82,10 @@ import kotlinx.coroutines.flow.asStateFlow
         _nearbyAutoAccept.value = prefs.getBoolean(KEY_NEARBY_AUTO_ACCEPT, false)
         _flowDirection.value = TransferFlowDirection.fromWire(prefs.getString(KEY_FLOW_DIRECTION, null))
         _overlayAnimation.value = prefs.getBoolean(KEY_OVERLAY_ANIMATION, true)
+        _displayName.value = prefs.getString(KEY_DISPLAY_NAME, "").orEmpty()
+        _trustedPeers.value = readTrusted(prefs).map { it.name }
+        _autoHideVisible.value = prefs.getBoolean(KEY_AUTO_HIDE_VISIBLE, true)
+        _skipIdenticalFiles.value = prefs.getBoolean(KEY_SKIP_IDENTICAL, true)
         loaded = true
     }
 
@@ -86,10 +119,95 @@ import kotlinx.coroutines.flow.asStateFlow
         loaded = true
     }
 
+    fun setSkipIdenticalFiles(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SKIP_IDENTICAL, enabled).apply()
+        _skipIdenticalFiles.value = enabled
+        loaded = true
+    }
+
+    fun setAutoHideVisible(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_HIDE_VISIBLE, enabled).apply()
+        _autoHideVisible.value = enabled
+        loaded = true
+    }
+
+    fun setDisplayName(context: Context, name: String) {
+        val trimmed = name.trim().take(24)
+        prefs(context).edit().putString(KEY_DISPLAY_NAME, trimmed).apply()
+        _displayName.value = trimmed
+        loaded = true
+    }
+
+    /**
+     * Remembers a phone we accepted a transfer from. Stored as a timestamped list so
+     * the entry can expire: a code prompt every 30 days is a reasonable re-check.
+     */
+    fun trustPeer(context: Context, name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val prefs = prefs(context)
+        val now = System.currentTimeMillis()
+        val peers = readTrusted(prefs)
+            .filterNot { it.name.equals(trimmed, ignoreCase = true) }
+            .toMutableList()
+        peers.add(0, TrustedPeer(trimmed, now))
+        // Keep the list small; old peers are prompt-only, not lost functionality.
+        val trimmedList = peers.take(20)
+        writeTrusted(prefs, trimmedList)
+        _trustedPeers.value = trimmedList.map { it.name }
+        loaded = true
+    }
+
+    /** True when this peer was accepted within the retention window. */
+    fun isTrustedPeer(context: Context, name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        return readTrusted(prefs(context)).any {
+            it.name.equals(trimmed, ignoreCase = true) && now - it.at < TRUST_RETENTION_MS
+        }
+    }
+
+    fun forgetTrustedPeers(context: Context) {
+        prefs(context).edit().remove(KEY_TRUSTED_PEERS).apply()
+        _trustedPeers.value = emptyList()
+    }
+
     /** Synchronous read, safe to call from the server thread. */
     fun keepAfterDownload(context: Context): Boolean {
         ensureLoaded(context)
         return _keepAfterDownload.value
+    }
+
+    /** Synchronous read used by the advertising path. */
+    fun displayName(context: Context): String {
+        ensureLoaded(context)
+        return _displayName.value
+    }
+
+    private fun readTrusted(prefs: SharedPreferences): List<TrustedPeer> {
+        val raw = prefs.getString(KEY_TRUSTED_PEERS, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            val now = System.currentTimeMillis()
+            (0 until array.length()).mapNotNull { index ->
+                val obj = array.optJSONObject(index) ?: return@mapNotNull null
+                val name = obj.optString("name").takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val at = obj.optLong("at", 0L)
+                if (now - at >= TRUST_RETENTION_MS) null else TrustedPeer(name, at)
+            }.sortedByDescending { it.at }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeTrusted(prefs: SharedPreferences, peers: List<TrustedPeer>) {
+        val array = JSONArray()
+        peers.forEach { peer ->
+            array.put(JSONObject().put("name", peer.name).put("at", peer.at))
+        }
+        prefs.edit().putString(KEY_TRUSTED_PEERS, array.toString()).apply()
     }
 
     private fun prefs(context: Context) =

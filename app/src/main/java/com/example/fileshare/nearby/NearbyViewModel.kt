@@ -22,6 +22,10 @@ class NearbyViewModel : ViewModel() {
     val connectedDevice: StateFlow<String?> = NearbyTransferManager.connectedDevice
     val message: StateFlow<String?> = NearbyTransferManager.message
     val autoAccept: StateFlow<Boolean> = AppPreferences.nearbyAutoAccept
+    val displayName: StateFlow<String> = AppPreferences.displayName
+    val trustedPeers: StateFlow<List<String>> = AppPreferences.trustedPeers
+    val autoHideVisible: StateFlow<Boolean> = AppPreferences.autoHideVisible
+    val skipIdenticalFiles: StateFlow<Boolean> = AppPreferences.skipIdenticalFiles
 
     fun setVisible(context: Context, visible: Boolean) {
         NearbyTransferManager.setVisible(context, visible)
@@ -75,6 +79,28 @@ class NearbyViewModel : ViewModel() {
 
     fun setAutoAccept(context: Context, enabled: Boolean) {
         AppPreferences.setNearbyAutoAccept(context, enabled)
+    }
+
+    fun renameSelf(context: Context, name: String) {
+        AppPreferences.setDisplayName(context, name)
+        NearbyTransferManager.onLocalNameChanged(context)
+    }
+
+    fun setAutoHideVisible(context: Context, enabled: Boolean) {
+        AppPreferences.setAutoHideVisible(context, enabled)
+    }
+
+    fun setSkipIdenticalFiles(context: Context, enabled: Boolean) {
+        AppPreferences.setSkipIdenticalFiles(context, enabled)
+    }
+
+    /** Drops finished rows from the Recent list; active transfers stay. */
+    fun clearHistory() {
+        NearbyTransferManager.clearTransfers()
+    }
+
+    fun forgetTrustedPeers(context: Context) {
+        AppPreferences.forgetTrustedPeers(context)
     }
 
     fun showMessage(text: String) {

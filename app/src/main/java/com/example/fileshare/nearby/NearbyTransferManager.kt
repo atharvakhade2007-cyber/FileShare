@@ -57,8 +57,8 @@ object NearbyTransferManager {
     /** How long a phone accepts one specific tap connection without a confirmation. */
     private const val TAP_TRUST_WINDOW_MS = 20_000L
 
-    /** How long a peer we already accepted from may reconnect without a new prompt. */
-    private const val PEER_TRUST_WINDOW_MS = 10 * 60_000L
+    /** How long "Visible" stays on before it switches itself off (when enabled). */
+    private const val VISIBILITY_AUTO_OFF_MS = 5 * 60_000L
 
     // A handshake also covers opening provider files (some are copied to cache first),
     // so it is intentionally longer than a plain connection timeout.
@@ -85,7 +85,9 @@ object NearbyTransferManager {
         val totalBytes: Long = 0L,
         val bytesTransferred: Long = 0L,
         val state: State = State.ACTIVE,
-        val note: String? = null
+        val note: String? = null,
+        /** Where the file is on this phone: the saved copy or the picked source. */
+        val savedUri: Uri? = null
     ) {
         val progress: Float
             get() = if (totalBytes > 0L) {
@@ -148,14 +150,28 @@ object NearbyTransferManager {
     private var pendingTapTarget: String? = null
 
     /**
-     * Peer we already accepted a transfer from. Nearby opens a fresh connection for a
-     * second send, and prompting again for a phone the user just accepted from is noise.
+     * Turns visibility off after a few idle minutes so the phone does not stay
+     * discoverable (and its name exposed) indefinitely. Rescheduled while busy.
      */
-    @Volatile
-    private var trustedPeerName: String? = null
+    private val visibilityAutoOff: Runnable = Runnable { onVisibilityTimeout() }
 
-    @Volatile
-    private var trustedPeerUntil = 0L
+    private fun onVisibilityTimeout() {
+        val context = appContext
+        if (context == null || !_isAdvertising.value) return
+        AppPreferences.ensureLoaded(context)
+        if (!AppPreferences.autoHideVisible.value) return
+        val busy = _transfers.value.any { it.state == State.ACTIVE } ||
+            _session.value?.let {
+                it.phase == TransferSession.Phase.HANDSHAKING ||
+                    it.phase == TransferSession.Phase.FLOWING
+            } == true
+        if (busy) {
+            mainHandler.postDelayed(visibilityAutoOff, VISIBILITY_AUTO_OFF_MS)
+            return
+        }
+        stopAdvertising()
+        _message.value = "Receiving turned off after 5 minutes. Tap Visible when you are ready."
+    }
 
     private var sessionId = 0L
 
@@ -228,6 +244,7 @@ object NearbyTransferManager {
                 _isAdvertising.value = true
                 _message.value = "This phone is visible to nearby FileShare devices."
                 VisibilityTileService.requestRefresh(appContext)
+                scheduleVisibilityAutoOff()
             }
             .addOnFailureListener { error ->
                 Log.w(TAG, "Could not advertise", error)
@@ -238,9 +255,23 @@ object NearbyTransferManager {
 
     fun stopAdvertising() {
         val client = clientRef ?: return
+        mainHandler.removeCallbacks(visibilityAutoOff)
         runCatching { client.stopAdvertising() }
         _isAdvertising.value = false
         VisibilityTileService.requestRefresh(appContext)
+    }
+
+    private fun scheduleVisibilityAutoOff() {
+        mainHandler.removeCallbacks(visibilityAutoOff)
+        val context = appContext ?: return
+        AppPreferences.ensureLoaded(context)
+        if (!AppPreferences.autoHideVisible.value) return
+        mainHandler.postDelayed(visibilityAutoOff, VISIBILITY_AUTO_OFF_MS)
+    }
+
+    /** Re-advertises under the new name after the user renames this phone. */
+    fun onLocalNameChanged(context: Context) {
+        if (_isAdvertising.value) restartAdvertising(context)
     }
 
     fun startDiscovery(context: Context) {
@@ -658,6 +689,10 @@ object NearbyTransferManager {
 
         executor.execute {
             var success = false
+            var savedUri: Uri? = null
+            var note: String? = null
+            AppPreferences.ensureLoaded(context)
+            val skipIdentical = AppPreferences.skipIdenticalFiles.value
             try {
                 // Received payloads expose a ParcelFileDescriptor even on Android 7-9,
                 // where asJavaFile() is always null. Use the descriptor-backed stream on
@@ -667,13 +702,26 @@ object NearbyTransferManager {
                 if (input == null) {
                     _message.value = "Could not read $name."
                 } else {
-                    val saved = NearbyFileStore.save(context, name, input)
-                    if (saved != null) {
-                        upsertQueueItem(name, totalBytes, saved)
-                        _message.value = "Received $name"
-                        success = true
-                    } else {
-                        _message.value = "Could not save $name."
+                    val result = NearbyFileStore.save(context, name, input, skipIdentical)
+                    when {
+                        result.uri != null -> {
+                            savedUri = result.uri
+                            upsertQueueItem(name, totalBytes, result.uri)
+                            _message.value = "Received $name"
+                            success = true
+                        }
+
+                        result.skippedAsDuplicate -> {
+                            // The bytes are already on this phone. Report success so the
+                            // batch does not look failed, but make it visible that nothing
+                            // new was written.
+                            note = "Skipped"
+                            _message.value =
+                                "Already had $name — identical copy skipped."
+                            success = true
+                        }
+
+                        else -> _message.value = "Could not save $name."
                     }
                 }
             } catch (e: Exception) {
@@ -684,7 +732,9 @@ object NearbyTransferManager {
             updateTransfer(payloadId) {
                 it.copy(
                     state = if (success) State.DONE else State.FAILED,
-                    bytesTransferred = if (success) it.totalBytes.coerceAtLeast(it.bytesTransferred) else it.bytesTransferred
+                    bytesTransferred = if (success) it.totalBytes.coerceAtLeast(it.bytesTransferred) else it.bytesTransferred,
+                    savedUri = savedUri,
+                    note = note
                 )
             }
             completeReceivePayload(payloadId, success)
@@ -1043,23 +1093,30 @@ object NearbyTransferManager {
         return model.ifBlank { "Android phone" }
     }
 
+    /** The user's chosen name, falling back to the phone model. */
+    private fun localBaseName(): String {
+        val custom = appContext?.let { context -> AppPreferences.displayName(context) }.orEmpty()
+        return custom.ifBlank { baseDeviceName() }
+    }
+
     /** Advertised name, carrying the NFC tap suffix while that short window is open. */
-    private fun deviceName(): String = tapAdvertisedName ?: baseDeviceName()
+    private fun deviceName(): String = tapAdvertisedName ?: localBaseName()
 
     // ------------------------------------------------------------- tap handshake
 
     fun isTapTrustOpen(): Boolean = System.currentTimeMillis() < tapWindowUntil
 
-    /** Remembers a peer we accepted, so a repeat send reconnects without a prompt. */
+    /** Remembers a peer so a repeat send reconnects without a prompt, for 30 days. */
     private fun trustPeer(name: String) {
+        val context = appContext ?: return
         if (name.isBlank()) return
-        trustedPeerName = name
-        trustedPeerUntil = System.currentTimeMillis() + PEER_TRUST_WINDOW_MS
+        AppPreferences.trustPeer(context, name)
     }
 
-    private fun isTrustedPeer(name: String): Boolean =
-        System.currentTimeMillis() < trustedPeerUntil &&
-            trustedPeerName?.equals(name, ignoreCase = true) == true
+    private fun isTrustedPeer(name: String): Boolean {
+        val context = appContext ?: return false
+        return AppPreferences.isTrustedPeer(context, name)
+    }
 
     /**
      * Called by the NFC card-emulation service when another phone taps this one.
@@ -1072,7 +1129,7 @@ object NearbyTransferManager {
     @Synchronized
     fun prepareTapOffer(context: Context): String {
         val suffix = (1000 + (Math.random() * 9000).toInt()).toString()
-        val name = "${baseDeviceName()} $suffix"
+        val name = "${localBaseName()} $suffix"
         tapAdvertisedName = name
         tapWindowUntil = System.currentTimeMillis() + TAP_TRUST_WINDOW_MS
         // This runs inside an NFC callback, where Android 12+ refuses a fresh foreground
@@ -1163,7 +1220,7 @@ object NearbyTransferManager {
     }
 
     /** Human name of this phone, shared with the hero card and the tap activity. */
-    fun localDeviceName(): String = baseDeviceName()
+    fun localDeviceName(): String = localBaseName()
 
     /** The window reports visibility so the overlay only draws above other apps. */
     fun setAppVisible(visible: Boolean) {
