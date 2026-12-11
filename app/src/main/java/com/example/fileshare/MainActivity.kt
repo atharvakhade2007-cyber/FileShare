@@ -1,8 +1,12 @@
 package com.example.fileshare
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,12 +15,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import com.example.fileshare.nearby.NearbyTransferManager
+import com.example.fileshare.network.UsbLink
 import com.example.fileshare.prefs.AppPreferences
 import com.example.fileshare.repository.TransferQueueRepository
 import com.example.fileshare.transfer.DirectionalTransferOverlay
@@ -32,6 +44,36 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    /**
+     * The PC server is only useful while a cable is in. Plugging in starts it, pulling
+     * the cable stops it, so the app no longer serves a port on every launch.
+     */
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val incoming = intent ?: return
+            when (incoming.action) {
+                UsbLink.ACTION_USB_STATE -> {
+                    viewModel.onUsbStateChanged(
+                        this@MainActivity,
+                        UsbLink.isConnected(this@MainActivity)
+                    )
+                }
+
+                // A charger sends these too, so re-read the sticky USB state after a
+                // short pause instead of trusting "power connected" alone.
+                Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED ->
+                    window.decorView.postDelayed({
+                        viewModel.onUsbStateChanged(
+                            this@MainActivity,
+                            UsbLink.isConnected(this@MainActivity)
+                        )
+                    }, 900L)
+            }
+        }
+    }
+
+    private var usbReceiverRegistered = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -42,6 +84,7 @@ class MainActivity : ComponentActivity() {
 
         requestNotificationPermissionIfNeeded()
         viewModel.startNetworkMonitoring(this)
+        registerUsbReceiver()
 
         // Start the embedded server on a fresh launch so the PC can connect without
         // an extra tap. Skipped after rotation/restore, and when the user turned
@@ -51,11 +94,14 @@ class MainActivity : ComponentActivity() {
             // Consume the share intent: Android re-delivers the original intent after a
             // configuration change, which would enqueue the same files again.
             setIntent(Intent(this, MainActivity::class.java))
-            viewModel.startServerIfAutoStart(this)
+            viewModel.startServerForLaunch(this)
         }
 
         setContent {
-            FileShareTheme {
+            val forceDark by AppPreferences.forceDark.collectAsState()
+            val dark = forceDark || isSystemInDarkTheme()
+            ApplyAppearance(dark = dark)
+            FileShareTheme(darkTheme = dark) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = LocalGroupedColors.current.page
@@ -67,6 +113,25 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Keeps the window and the status/navigation bar icons on the same side as the app's
+     * palette. Without this, "Dark theme" on a light phone gives white icons on white.
+     */
+    @Composable
+    private fun ApplyAppearance(dark: Boolean) {
+        val activity = LocalContext.current as? ComponentActivity ?: return
+        LaunchedEffect(dark) {
+            val page = if (dark) 0xFF090C10.toInt() else 0xFFF4F8FB.toInt()
+            activity.window.setBackgroundDrawable(ColorDrawable(page))
+            val controller = WindowCompat.getInsetsController(
+                activity.window,
+                activity.window.decorView
+            )
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
         }
     }
 
@@ -89,6 +154,33 @@ class MainActivity : ComponentActivity() {
         setIntent(Intent(this, MainActivity::class.java))
     }
 
+    private fun registerUsbReceiver() {
+        if (usbReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(UsbLink.ACTION_USB_STATE)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(usbReceiver, filter)
+            }
+            usbReceiverRegistered = true
+        } catch (e: Exception) {
+            usbReceiverRegistered = false
+        }
+    }
+
+    override fun onDestroy() {
+        if (usbReceiverRegistered) {
+            runCatching { unregisterReceiver(usbReceiver) }
+            usbReceiverRegistered = false
+        }
+        super.onDestroy()
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -100,7 +192,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Extracts shared files from ACTION_SEND / ACTION_SEND_MULTIPLE and queues them. */
+    /** Extracts shared files or text from ACTION_SEND and queues them. */
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
         when (intent.action) {
@@ -113,6 +205,11 @@ class MainActivity : ComponentActivity() {
                 }
                 if (uri != null) {
                     viewModel.enqueue(this, uri, intent.type)
+                } else {
+                    // Text shared from another app becomes a small .txt file, so it can
+                    // travel the same way as every other item.
+                    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                    if (!text.isNullOrBlank()) viewModel.enqueueText(this, text)
                 }
             }
 

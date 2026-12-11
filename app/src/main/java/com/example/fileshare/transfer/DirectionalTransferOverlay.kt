@@ -3,9 +3,14 @@ package com.example.fileshare.transfer
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,16 +26,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
 import com.example.fileshare.nearby.NearbyTransferManager
+import com.example.fileshare.prefs.AppPreferences
+import com.example.fileshare.ui.theme.LocalAppDark
 import com.example.fileshare.ui.theme.LocalTransferGlowColors
 
 /**
- * The transfer animation, kept deliberately plain.
+ * The transfer animation in two stages.
  *
- * On the sending phone the capsule fades away while shrinking into the middle of the screen;
- * on the receiving phone it fades and grows in from the centre before the bytes start moving.
- * Both phones run the same single frame clock so the HUD phases stay in step.
+ * Full: for the first moment the sheet lifts off and leaves, over a flat scrim.
+ * Pill: the sheet becomes a small chip at the top of the screen, so the app is usable again.
+ *
+ * A tap on the pill opens the full view for one more moment; a tap on the full view closes
+ * it at once. A big file hides the pill after one second, so the top of the app stays
+ * usable for the rest of the transfer. When the transfer ends the pill shows the result,
+ * then fades out.
  */
+private const val BIG_TRANSFER_BYTES = 25L * 1024 * 1024
+
+/** How long the pill stays for a big file before it makes room again. */
+private const val BIG_PILL_SECONDS = 1f
+
 @Composable
 fun DirectionalTransferOverlay(modifier: Modifier = Modifier) {
     val session by NearbyTransferManager.session.collectAsState()
@@ -39,9 +56,11 @@ fun DirectionalTransferOverlay(modifier: Modifier = Modifier) {
     val glow = LocalTransferGlowColors.current
     val view = LocalView.current
     val phase = rememberUpdatedState(current.phase)
+    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
 
     var seconds by remember(current.id) { mutableStateOf(0f) }
     var terminalAt by remember(current.id) { mutableStateOf(-1f) }
+    var fullUntil by remember(current.id) { mutableStateOf(AirDropStyle.FULL_STAGE_SECONDS) }
 
     LaunchedEffect(current.id) {
         val first = withFrameNanos { it }
@@ -55,7 +74,7 @@ fun DirectionalTransferOverlay(modifier: Modifier = Modifier) {
                     terminalAt = elapsed
                     confirmHaptic(view)
                 }
-                if (elapsed - terminalAt >= AirDropStyle.HOLD_SECONDS + AirDropStyle.EXIT_SECONDS) {
+                if (elapsed - terminalAt >= AirDropStyle.PILL_HOLD_SECONDS + AirDropStyle.EXIT_SECONDS) {
                     NearbyTransferManager.dismissSession(current.id)
                     break
                 }
@@ -73,50 +92,82 @@ fun DirectionalTransferOverlay(modifier: Modifier = Modifier) {
         TransferSession.Phase.COMPLETED, TransferSession.Phase.FAILED -> 1f
         else -> current.progress.coerceIn(0.02f, 0.99f)
     }
-    val dark = isSystemInDarkTheme()
-    val scrim = if (dark) Color(0xFF04070A).copy(alpha = 0.68f) else Color(0xFF0A1119).copy(alpha = 0.46f)
 
-    val entry = (seconds / AirDropStyle.ENTER_SECONDS).coerceIn(0f, 1f)
-    val eased = AirDropStyle.glide.transform(entry)
+    val full = terminalAt < 0f && seconds < fullUntil
+    // A long transfer clears the top of the screen after one second, and the result comes
+    // back when it ends.
+    val pillHidesAt = if (current.total >= BIG_TRANSFER_BYTES) {
+        AirDropStyle.FULL_STAGE_SECONDS + BIG_PILL_SECONDS
+    } else {
+        Float.MAX_VALUE
+    }
+    val pillShown = !full && (terminalAt >= 0f || seconds < pillHidesAt)
+    val stageSpec = tween<Float>(if (reduceMotion) 0 else (AirDropStyle.PILL_FADE_SECONDS * 1000f).toInt())
+    val fullAlpha by animateFloatAsState(if (full) 1f else 0f, stageSpec, label = "full-stage")
+    val pillAlpha by animateFloatAsState(if (pillShown) 1f else 0f, stageSpec, label = "pill-stage")
+
     val exit = if (terminalAt < 0f) {
         0f
     } else {
-        ((seconds - terminalAt - AirDropStyle.HOLD_SECONDS) / AirDropStyle.EXIT_SECONDS)
+        ((seconds - terminalAt - AirDropStyle.PILL_HOLD_SECONDS) / AirDropStyle.EXIT_SECONDS)
             .coerceIn(0f, 1f)
     }
 
-    // Sender: hold steady, then shrink into the screen while fading out.
-    // Receiver: grow and fade in from the centre, then simply fade away.
-    val alpha: Float
-    val scale: Float
-    if (current.outgoing) {
-        alpha = 1f - exit
-        scale = 1f - AirDropStyle.SHRINK_FRACTION * exit
+    val dark = LocalAppDark.current
+    val scrim = if (dark) {
+        Color(0xFF04070A).copy(alpha = 0.86f)
     } else {
-        alpha = eased * (1f - exit)
-        scale = AirDropStyle.ARRIVE_SCALE + (1f - AirDropStyle.ARRIVE_SCALE) * eased
+        Color(0xFF0A1119).copy(alpha = 0.62f)
     }
+    val ink = Color(0xFF0D1721)
 
-    AmbientBackdrop(
-        seconds = seconds,
-        accent = accent,
-        secondary = glow.waveSecondary,
-        success = glow.success,
-        scrim = scrim,
-        modifier = Modifier.fillMaxSize()
-    )
+    Box(modifier = modifier.fillMaxSize()) {
+        AmbientBackdrop(
+            seconds = seconds,
+            progress = progress,
+            accent = accent,
+            ink = ink,
+            scrim = scrim,
+            scrimAlpha = fullAlpha,
+            outgoing = current.outgoing,
+            completed = current.isTerminal,
+            completedAt = terminalAt,
+            reduceMotion = reduceMotion,
+            modifier = Modifier.fillMaxSize()
+        )
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                this.alpha = alpha
-                scaleX = scale
-                scaleY = scale
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        TransferHud(session = current, progress = progress, accent = accent)
+        if (fullAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = fullAlpha }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { fullUntil = 0f },
+                contentAlignment = Alignment.Center
+            ) {
+                TransferHud(session = current, progress = progress, accent = accent)
+            }
+        }
+
+        if (pillAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(top = 56.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                TransferPill(
+                    session = current,
+                    progress = progress,
+                    accent = accent,
+                    onToggle = { fullUntil = seconds + AirDropStyle.FULL_STAGE_SECONDS },
+                    modifier = Modifier.graphicsLayer { alpha = pillAlpha * (1f - exit) }
+                )
+            }
+        }
     }
 }
 

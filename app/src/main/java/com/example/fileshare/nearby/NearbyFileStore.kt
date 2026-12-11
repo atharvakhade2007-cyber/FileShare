@@ -10,8 +10,10 @@ import android.util.Log
 import android.webkit.MimeTypeMap
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 
 /**
@@ -27,7 +29,7 @@ import java.security.MessageDigest
 object NearbyFileStore {
 
     private const val TAG = "NearbyFileStore"
-    private const val BUFFER_SIZE = 64 * 1024
+    private const val BUFFER_SIZE = 1024 * 1024
     private const val MAX_NAME_LENGTH = 120
     private const val MAX_NAME_RETRIES = 20
     private const val INDEX_FILE = "received_index.json"
@@ -53,14 +55,21 @@ object NearbyFileStore {
         context: Context,
         rawName: String,
         input: InputStream,
-        skipIdentical: Boolean = false
+        skipIdentical: Boolean = false,
+        expectedSize: Long = 0L
     ): SaveResult {
         val name = sanitize(rawName)
+        // The hash only exists to spot an identical copy, so it is not computed when the
+        // user turned that check off. [expectedSize] lets a known length skip the index
+        // scan entirely when no received file has that size.
+        val needHash = skipIdentical
+        val knownSize = needHash && expectedSize > 0L &&
+            readIndex(context).any { it.size == expectedSize }
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                saveToMediaStore(context, name, input, skipIdentical)
+                saveToMediaStore(context, name, input, needHash, knownSize, expectedSize)
             } else {
-                saveToAppFolder(context, name, input, skipIdentical)
+                saveToAppFolder(context, name, input, needHash, knownSize, expectedSize)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Could not save $name", e)
@@ -78,7 +87,9 @@ object NearbyFileStore {
         context: Context,
         name: String,
         input: InputStream,
-        skipIdentical: Boolean
+        needHash: Boolean,
+        knownSize: Boolean,
+        expectedSize: Long
     ): SaveResult {
         val resolver = context.contentResolver
         // A file with this name may already be in Downloads/FileShare, and MediaStore
@@ -107,8 +118,10 @@ object NearbyFileStore {
         val pending = uri ?: return SaveResult(null)
 
         val written = try {
-            resolver.openOutputStream(pending)?.use { output ->
-                copyHashing(input, output)
+            resolver.openOutputStream(pending)?.use { raw ->
+                BufferedOutputStream(raw, BUFFER_SIZE).use { output ->
+                    copyStream(input, output, needHash)
+                }
             } ?: CopyOutcome(false, 0L, null)
         } catch (e: Exception) {
             Log.e(TAG, "Could not write $name", e)
@@ -120,8 +133,12 @@ object NearbyFileStore {
         }
 
         val sha = written.sha
-        if (skipIdentical && sha != null) {
-            val duplicate = findDuplicate(context, written.bytes, sha)
+        if (needHash && sha != null) {
+            val duplicate = if (knownSize || expectedSize <= 0L) {
+                findDuplicate(context, written.bytes, sha)
+            } else {
+                null
+            }
             if (duplicate != null) {
                 resolver.delete(pending, null, null)
                 Log.d(TAG, "Skipped identical copy of $duplicate")
@@ -143,7 +160,9 @@ object NearbyFileStore {
         context: Context,
         name: String,
         input: InputStream,
-        skipIdentical: Boolean
+        needHash: Boolean,
+        knownSize: Boolean,
+        expectedSize: Long
     ): SaveResult {
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: context.filesDir
@@ -154,7 +173,9 @@ object NearbyFileStore {
         val target = uniqueFile(dir, name)
         val staging = File(dir, ".incoming-${System.nanoTime()}")
         val outcome = try {
-            staging.outputStream().use { output -> copyHashing(input, output) }
+            BufferedOutputStream(staging.outputStream(), BUFFER_SIZE).use { output ->
+                copyStream(input, output, needHash)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Could not write $name", e)
             staging.delete()
@@ -166,8 +187,12 @@ object NearbyFileStore {
         }
 
         val sha = outcome.sha
-        if (skipIdentical && sha != null) {
-            val duplicate = findDuplicate(context, outcome.bytes, sha)
+        if (needHash && sha != null) {
+            val duplicate = if (knownSize || expectedSize <= 0L) {
+                findDuplicate(context, outcome.bytes, sha)
+            } else {
+                null
+            }
             if (duplicate != null) {
                 staging.delete()
                 return SaveResult(null, duplicateOf = duplicate, sizeBytes = outcome.bytes)
@@ -189,9 +214,16 @@ object NearbyFileStore {
 
     private class CopyOutcome(val ok: Boolean, val bytes: Long, val sha: String?)
 
-    /** Copies [input] to [output] while counting bytes and hashing them. */
-    private fun copyHashing(input: InputStream, output: java.io.OutputStream): CopyOutcome {
-        val digest = MessageDigest.getInstance("SHA-256")
+    /**
+     * Copies [input] to [output] with a 1 MB buffer. The SHA-256 pass is optional, so a
+     * save with the duplicate check off writes the bytes and nothing else.
+     */
+    private fun copyStream(
+        input: InputStream,
+        output: OutputStream,
+        hash: Boolean
+    ): CopyOutcome {
+        val digest = if (hash) MessageDigest.getInstance("SHA-256") else null
         val buffer = ByteArray(BUFFER_SIZE)
         var total = 0L
         input.use { stream ->
@@ -199,13 +231,13 @@ object NearbyFileStore {
                 val read = stream.read(buffer)
                 if (read < 0) break
                 if (read == 0) continue
-                digest.update(buffer, 0, read)
+                digest?.update(buffer, 0, read)
                 output.write(buffer, 0, read)
                 total += read
             }
         }
         output.flush()
-        val sha = digest.digest().joinToString("") { "%02x".format(it) }
+        val sha = digest?.digest()?.joinToString("") { "%02x".format(it) }
         return CopyOutcome(true, total, sha)
     }
 

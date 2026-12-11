@@ -4,7 +4,21 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +32,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -42,7 +59,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,9 +74,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.fileshare.model.QueuedItem
 import com.example.fileshare.nearby.NearbyViewModel
+import com.example.fileshare.prefs.AppPreferences
 import com.example.fileshare.network.NetworkMonitor
+import com.example.fileshare.ui.components.FilePreviewDialog
+import com.example.fileshare.ui.components.FileThumbSurface
+import com.example.fileshare.ui.components.GearIcon
 import com.example.fileshare.ui.components.GroupedSurface
+import com.example.fileshare.ui.components.MinusGlyph
 import com.example.fileshare.ui.components.SegmentedTabs
+import com.example.fileshare.ui.theme.AppMotion
 import com.example.fileshare.viewmodel.QueueViewModel
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -68,6 +96,7 @@ private const val MODE_PHONE = 1
  * Main screen: PC (browser) mode with the shared-file queue and server card, and a
  * Phone mode for direct phone-to-phone transfers.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val context = LocalContext.current
@@ -81,7 +110,11 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var showQr by remember { mutableStateOf(false) }
-    var mode by rememberSaveable { mutableStateOf(MODE_PC) }
+    var previewItem by remember { mutableStateOf<QueuedItem?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    val pagerState = rememberPagerState(initialPage = MODE_PC) { 2 }
     val nearbyViewModel = remember { NearbyViewModel() }
 
     val serverUrl = viewModel.serverUrl(status)
@@ -93,6 +126,7 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         scope.launch { snackbarHostState.showSnackbar("$label copied") }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
@@ -101,21 +135,61 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 10.dp, top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "FileShare",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .semantics { contentDescription = "Settings" }
+                        .clickable { showSettings = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    GearIcon(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
             SegmentedTabs(
                 labels = listOf("PC browser", "Phone"),
-                selectedIndex = mode,
-                onSelect = { mode = it }
+                selectedIndex = pagerState.currentPage,
+                onSelect = { page ->
+                    // A tap still switches, and it moves the pager so both agree.
+                    scope.launch { pagerState.animateScrollToPage(page) }
+                }
             )
 
-            if (mode == MODE_PHONE) {
+            // Both ways work: tap a tab, or swipe anywhere on the page. The page count
+            // is 1 ahead/behind, so the Phone tab keeps its scroll position and picks.
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f),
+                beyondBoundsPageCount = 1,
+                // Settings is drawn above the pager; a swipe there must not change tabs.
+                userScrollEnabled = !showSettings
+            ) { page ->
+            if (page == MODE_PHONE) {
                 NearbyHome(
                     viewModel = nearbyViewModel,
                     queuedFiles = queue,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxSize(),
+                    onRemoveQueued = { viewModel.removeQueued(it) },
+                    onAddFile = { uri, name, size, mime ->
+                        viewModel.enqueueCreated(uri, name, size, mime)
+                    }
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
@@ -157,6 +231,12 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                             )
                         }
+                        TextButton(onClick = {
+                            selecting = !selecting
+                            if (!selecting) selectedIds = emptySet()
+                        }) {
+                            Text(if (selecting) "Done" else "Select")
+                        }
                     }
                 }
             }
@@ -165,14 +245,46 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
                 item { EmptyQueueCard() }
             } else {
                 items(queue, key = { it.id }) { item ->
-                    QueuedItemRow(item = item)
+                    QueuedItemRow(
+                        item = item,
+                        onRemove = { viewModel.removeQueued(item.id) },
+                        onPreview = { previewItem = item },
+                        selecting = selecting,
+                        checked = item.id in selectedIds,
+                        onToggleSelect = {
+                            selectedIds = if (item.id in selectedIds) {
+                                selectedIds - item.id
+                            } else {
+                                selectedIds + item.id
+                            }
+                        }
+                    )
                 }
                 item {
-                    OutlinedButton(
-                        onClick = { viewModel.clearQueue() },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Clear queue")
+                    if (selecting && selectedIds.isNotEmpty()) {
+                        Button(
+                            onClick = {
+                                selectedIds.forEach { id -> viewModel.removeQueued(id) }
+                                selectedIds = emptySet()
+                                selecting = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (selectedIds.size == 1) {
+                                    "Remove 1 file"
+                                } else {
+                                    "Remove ${selectedIds.size} files"
+                                }
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { viewModel.clearQueue() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Clear queue")
+                        }
                     }
                 }
             }
@@ -198,6 +310,24 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
             item { Spacer(modifier = Modifier.height(4.dp)) }
                 }
             }
+            }
+        }
+    }
+
+        AnimatedVisibility(
+            visible = showSettings,
+            enter = slideInHorizontally(
+                animationSpec = tween(320, easing = AppMotion.glide)
+            ) { full -> full / 6 } + fadeIn(animationSpec = tween(200)),
+            exit = slideOutHorizontally(
+                animationSpec = tween(260, easing = AppMotion.glide)
+            ) { full -> full / 8 } + fadeOut(animationSpec = tween(160))
+        ) {
+            SettingsScreen(
+                nearby = nearbyViewModel,
+                queue = viewModel,
+                onBack = { showSettings = false }
+            )
         }
     }
 
@@ -205,7 +335,50 @@ fun QueuedItemsScreen(viewModel: QueueViewModel) {
         QrDialog(url = pairUrl, pin = pin, onDismiss = { showQr = false })
     }
 
+    val shownPreview = previewItem
+    if (shownPreview != null) {
+        FilePreviewDialog(
+            uri = shownPreview.contentUri,
+            mimeType = shownPreview.mimeType,
+            fileName = shownPreview.fileName,
+            onDismiss = { previewItem = null }
+        )
+    }
+
     NearbyIncomingDialog(nearbyViewModel)
+}
+
+/** A quiet heartbeat: the dot pings only while the server is up. */
+@Composable
+private fun ServerHeartbeat(running: Boolean) {
+    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
+    val phase by rememberInfiniteTransition(label = "heartbeat").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing)),
+        label = "heartbeat-phase"
+    )
+    val live = running && !reduceMotion
+    val liveColor = MaterialTheme.colorScheme.primary
+    val idleColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Canvas(Modifier.size(18.dp)) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val dot = size.minDimension * 0.16f
+        if (live) {
+            drawCircle(
+                color = liveColor.copy(alpha = (1f - phase) * 0.45f),
+                radius = dot + size.minDimension * 0.28f * phase,
+                center = center,
+                style = Stroke(width = 1.4.dp.toPx())
+            )
+        }
+        drawCircle(
+            color = if (running) liveColor else idleColor,
+            radius = dot,
+            center = center
+        )
+    }
 }
 
 @Composable
@@ -331,17 +504,23 @@ private fun ServerInfoCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
-                    Text(
-                        text = if (isServerRunning) "Server running" else "Server stopped",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (isServerRunning) "Ready for your PC" else "Start it to accept connections",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ServerHeartbeat(running = isServerRunning)
+                    Column {
+                        Text(
+                            text = if (isServerRunning) "Server running" else "Server stopped",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (isServerRunning) "Ready for your PC" else "Start it to accept connections",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Button(
                     onClick = if (isServerRunning) onStop else onStart,
@@ -471,15 +650,35 @@ private fun SettingRow(
 }
 
 @Composable
-private fun QueuedItemRow(item: QueuedItem) {
+private fun QueuedItemRow(
+    item: QueuedItem,
+    onRemove: () -> Unit,
+    onPreview: () -> Unit,
+    selecting: Boolean = false,
+    checked: Boolean = false,
+    onToggleSelect: () -> Unit = {}
+) {
     GroupedSurface(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(
+                    if (selecting) Modifier.clickable(onClick = onToggleSelect) else Modifier
+                )
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (selecting) {
+                Checkbox(checked = checked, onCheckedChange = { onToggleSelect() })
+            }
+            FileThumbSurface(
+                uri = item.contentUri,
+                mimeType = item.mimeType,
+                fileName = item.fileName,
+                modifier = Modifier.size(44.dp),
+                onClick = onPreview
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.fileName,
@@ -495,6 +694,17 @@ private fun QueuedItemRow(item: QueuedItem) {
                 )
             }
             StatusChip(status = item.status)
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .semantics { contentDescription = "Remove ${item.fileName}" }
+                    .clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center
+            ) {
+                MinusGlyph(color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -533,7 +743,7 @@ private fun StatusChip(status: String) {
 }
 
 @Composable
-private fun QrDialog(url: String, pin: String, onDismiss: () -> Unit) {
+internal fun QrDialog(url: String, pin: String, onDismiss: () -> Unit) {
     val bitmap = remember(url) {
         runCatching { generateQrBitmap(url, 640) }.getOrNull()
     }
@@ -576,7 +786,7 @@ private fun QrDialog(url: String, pin: String, onDismiss: () -> Unit) {
     )
 }
 
-private fun generateQrBitmap(text: String, size: Int): Bitmap {
+internal fun generateQrBitmap(text: String, size: Int): Bitmap {
     val hints = mapOf(
         EncodeHintType.MARGIN to 1,
         EncodeHintType.CHARACTER_SET to "UTF-8"

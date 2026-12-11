@@ -10,7 +10,10 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
@@ -25,6 +28,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.fileshare.nearby.NearbyTransferManager
+import com.example.fileshare.prefs.AppPreferences
 import com.example.fileshare.ui.theme.FileShareTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -86,7 +90,8 @@ class OverlayHudService : Service() {
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setContent {
-                FileShareTheme {
+                val forceDark by AppPreferences.forceDark.collectAsState()
+                FileShareTheme(darkTheme = forceDark || isSystemInDarkTheme()) {
                     DirectionalTransferOverlay(Modifier.fillMaxSize())
                 }
             }

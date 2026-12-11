@@ -10,6 +10,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -30,12 +31,19 @@ val AppShapes = Shapes(
 val PillShape: Shape = CircleShape
 
 /**
+ * True when the app is drawing its dark palette, either from the phone's setting or from
+ * the "Dark theme" switch. Drawing code uses this instead of asking the system, so the
+ * switch also reaches the transfer animations.
+ */
+val LocalAppDark = staticCompositionLocalOf { true }
+
+/**
  * Adaptive hybrid theme.
  *
- * Android 12+ follows the wallpaper (Material You); Android 11 and below use the
- * Obsidian & Electric Cyan (dark) or Frosted Ice & Sky Blue (light) schemes. On top of the
- * Material scheme, [LocalGroupedColors] adds the iOS-style grouped surfaces (tinted page,
- * inset cards, hairlines) so both languages share one palette.
+ * [darkTheme] comes from the caller: the "Dark theme" switch, or the phone's own setting
+ * when the switch is off. On top of the Material scheme, [LocalGroupedColors] adds the
+ * iOS-style grouped surfaces (tinted page, inset cards, hairlines) so both languages share
+ * one palette.
  */
 @Composable
 fun FileShareTheme(
@@ -55,6 +63,7 @@ fun FileShareTheme(
     }
 
     CompositionLocalProvider(
+        LocalAppDark provides darkTheme,
         LocalTransferGlowColors provides transferGlowColors(darkTheme),
         LocalGroupedColors provides groupedColors(
             surface = colorScheme.surface,

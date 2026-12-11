@@ -2,8 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0284c7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#090c10" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="FileShare">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
 <title>FileShare - your phone files</title>
 <style>
     :root {
@@ -468,6 +476,24 @@
         header { flex-wrap: wrap; }
         .pin-card { padding: 26px 20px; }
     }
+
+    /* ---------- iPhone and home screen ---------- */
+    /* The page installed on the home screen fills the screen, so keep the controls off
+       the notch and the home bar, and use the real window height. */
+    body {
+        padding-left: env(safe-area-inset-left);
+        padding-right: env(safe-area-inset-right);
+        padding-bottom: env(safe-area-inset-bottom);
+    }
+
+    .pin-shell {
+        min-height: 100vh;
+        min-height: 100dvh;
+        padding-top: max(24px, env(safe-area-inset-top));
+    }
+
+    /* Safari zooms a field below 16px, so never go under it. */
+    .pin-input, input, select, textarea { font-size: max(16px, 1em); }
 </style>
 </head>
 <body>
@@ -485,8 +511,11 @@
         <h1>Connect to your phone</h1>
         <p class="sub">Enter the 4-digit PIN shown in the FileShare app.</p>
         <form id="pinForm" novalidate>
-            <input id="pinInput" class="pin-input" type="password" inputmode="numeric"
-                   autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}"
+            <!-- The digits stay visible, so a typo is easy to see. A password manager must
+                 not fill an old value. -->
+            <input id="pinInput" class="pin-input" type="text" inputmode="numeric"
+                   autocomplete="off" autocorrect="off" autocapitalize="off"
+                   spellcheck="false" maxlength="4" pattern="[0-9]{4}"
                    placeholder="0000" aria-label="4-digit PIN">
             <div class="pin-actions">
                 <button id="connectBtn" class="btn primary wide" type="submit">Connect</button>

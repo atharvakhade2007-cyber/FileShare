@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.fileshare.model.QueuedItem
 import com.example.fileshare.network.NetworkMonitor
+import com.example.fileshare.network.UsbLink
 import com.example.fileshare.prefs.AppPreferences
 import com.example.fileshare.repository.OutboxStore
 import com.example.fileshare.repository.TransferQueueRepository
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 /**
  * ViewModel for the share queue and the embedded Ktor server.
@@ -42,6 +44,7 @@ class QueueViewModel : ViewModel() {
     val sessionPin: StateFlow<String> = TransferQueueRepository.sessionPin
     val isServerRunning: StateFlow<Boolean> = TransferQueueRepository.serverRunning
     val autoStartServer: StateFlow<Boolean> = AppPreferences.autoStartServer
+    val usbOnlyServer: StateFlow<Boolean> = AppPreferences.usbOnlyServer
     val keepAfterDownload: StateFlow<Boolean> = AppPreferences.keepAfterDownload
 
     private val _connectionStatus = MutableStateFlow(NetworkMonitor.ConnectionStatus())
@@ -131,20 +134,92 @@ class QueueViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Saves text that was shared into the app as a small .txt file, then queues it. The
+     * rest of the app treats it like any other file.
+     */
+    fun enqueueText(context: Context, text: String) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val item = withContext(Dispatchers.IO) {
+                val dir = File(appContext.noBackupFilesDir, "outbox")
+                dir.mkdirs()
+                val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                val base = firstLine.take(40)
+                    .replace(Regex("[\\r\\n\\t\"\\\\:*?<>|]"), "_")
+                    .trim()
+                    .ifBlank { "Shared text" }
+                val file = File(dir, "${UUID.randomUUID()}-$base.txt")
+                file.writeText(text)
+                QueuedItem(
+                    fileName = "$base.txt",
+                    mimeType = "text/plain",
+                    sizeBytes = file.length(),
+                    contentUri = Uri.fromFile(file)
+                )
+            }
+            TransferQueueRepository.enqueue(item)
+        }
+    }
+
+    /** Adds a file the app made itself, such as a folder packed into one .zip. */
+    fun enqueueCreated(uri: Uri, name: String, size: Long, mimeType: String) {
+        TransferQueueRepository.enqueue(
+            QueuedItem(
+                fileName = name,
+                mimeType = mimeType,
+                sizeBytes = size,
+                contentUri = uri
+            )
+        )
+    }
+
     fun clearQueue() {
         TransferQueueRepository.clear()
     }
 
+    /** Removes one file from the shared list. The original file is never touched. */
+    fun removeQueued(id: String) {
+        TransferQueueRepository.remove(id)
+    }
+
     /**
-     * Starts the server on app launch when the user has auto-start enabled
-     * (the default). Doing nothing here leaves the server stopped.
+     * Starts the server on app launch. When "only on USB" is on (the default), the
+     * server stays stopped unless a PC has negotiated the USB link.
      */
-    fun startServerIfAutoStart(context: Context) {
+    fun startServerForLaunch(context: Context) {
         AppPreferences.ensureLoaded(context)
         if (!AppPreferences.autoStartServer.value) return
+        if (AppPreferences.usbOnlyServer.value && !UsbLink.isConnected(context)) {
+            Log.d(TAG, "USB only: no cable link, server stays stopped")
+            return
+        }
         if (TransferQueueRepository.serverRunning.value) return
         Log.d(TAG, "Auto-starting server")
         startServer(context)
+    }
+
+    /** Reacts to a cable plug-in or unplug while the app is open. */
+    fun onUsbStateChanged(context: Context, connected: Boolean) {
+        AppPreferences.ensureLoaded(context)
+        if (!AppPreferences.usbOnlyServer.value) return
+        if (connected) {
+            if (TransferQueueRepository.serverRunning.value) return
+            Log.d(TAG, "USB link up, starting server")
+            startServer(context)
+        } else if (TransferQueueRepository.serverRunning.value) {
+            Log.d(TAG, "USB link gone, stopping server")
+            stopServer(context)
+        }
+    }
+
+    fun setUsbOnlyServer(context: Context, enabled: Boolean) {
+        AppPreferences.setUsbOnlyServer(context, enabled)
+        if (!enabled) return
+        // Turning the rule on stops a server that no cable is feeding.
+        if (!UsbLink.isConnected(context) && TransferQueueRepository.serverRunning.value) {
+            stopServer(context)
+        }
     }
 
     fun setAutoStartServer(context: Context, enabled: Boolean) {

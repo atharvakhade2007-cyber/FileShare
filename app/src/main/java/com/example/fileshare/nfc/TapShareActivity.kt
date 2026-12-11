@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
@@ -41,7 +43,6 @@ import com.example.fileshare.nearby.NearbyTransferManager
 import com.example.fileshare.nearby.NearbyTransferService
 import com.example.fileshare.prefs.AppPreferences
 import com.example.fileshare.repository.TransferQueueRepository
-import com.example.fileshare.transfer.AmbientBackdrop
 import com.example.fileshare.transfer.DirectionalTransferOverlay
 import com.example.fileshare.transfer.TransferSession
 import com.example.fileshare.ui.theme.FileShareTheme
@@ -82,7 +83,8 @@ class TapShareActivity : ComponentActivity() {
         TransferQueueRepository.init(this)
 
         setContent {
-            FileShareTheme {
+            val forceDark by AppPreferences.forceDark.collectAsState()
+            FileShareTheme(darkTheme = forceDark || isSystemInDarkTheme()) {
                 LaunchedEffect(started) {
                     if (!started) return@LaunchedEffect
                     // The overlay dismisses the session when the animation is over. The
@@ -107,7 +109,9 @@ class TapShareActivity : ComponentActivity() {
 
                 Box(Modifier.fillMaxSize()) {
                     DirectionalTransferOverlay()
-                    if (phase.value != TapPhase.SENDING) {
+                    // READING draws nothing at all: a tag that is not a FileShare phone
+                    // must never put a window on the sender's screen.
+                    if (phase.value != TapPhase.SENDING && phase.value != TapPhase.READING) {
                         TapPanel(
                             phase = phase.value,
                             failure = failure.value,
@@ -141,15 +145,19 @@ class TapShareActivity : ComponentActivity() {
             intent?.getParcelableExtra(NfcAdapter.EXTRA_TAG)
         }
         if (tag == null) {
-            fail("Hold the two phones back to back.")
+            // Opened without a tag: leave quietly.
+            finish()
             return
         }
 
         reader.execute {
             val name = TapBeaconReader.readOffer(tag)
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (name.isNullOrBlank()) {
-                    fail("That tag is not a FileShare phone.")
+                    // The tag is not a FileShare phone, or that phone is not receiving.
+                    // Show nothing: no panel, no message, no sound.
+                    finish()
                     return@runOnUiThread
                 }
                 targetName = name
@@ -205,13 +213,10 @@ private fun TapPanel(
     val glow = LocalTransferGlowColors.current
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        AmbientBackdrop(
-            seconds = 0f,
-            accent = glow.wave,
-            secondary = glow.waveSecondary,
-            success = glow.success,
-            scrim = Color(0xFF05070A).copy(alpha = 0.52f),
-            modifier = Modifier.fillMaxSize()
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xFF05070A).copy(alpha = 0.52f))
         )
         Column(
             modifier = Modifier

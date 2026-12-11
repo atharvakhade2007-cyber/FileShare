@@ -19,7 +19,7 @@ object OutboxStore {
 
     private const val TAG = "OutboxStore"
     private const val DIRECTORY = "outbox"
-    private const val BUFFER_SIZE = 64 * 1024
+    private const val BUFFER_SIZE = 256 * 1024
     private const val MAX_NAME_LENGTH = 120
 
     /**

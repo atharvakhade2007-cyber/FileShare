@@ -22,7 +22,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.fileshare.MainActivity
 import com.example.fileshare.model.QueuedItem
+import com.example.fileshare.nearby.NearbyFileStore
+import com.example.fileshare.nearby.NearbyTransferManager
+import com.example.fileshare.network.LanInbox
 import com.example.fileshare.network.NetworkMonitor
+import com.example.fileshare.network.UsbLink
 import com.example.fileshare.prefs.AppPreferences
 import com.example.fileshare.repository.TransferQueueRepository
 import io.ktor.http.ContentType
@@ -35,8 +39,10 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.origin
 import io.ktor.server.request.receiveChannel
+import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
@@ -56,6 +62,7 @@ import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -85,7 +92,17 @@ class FileShareServerService : Service() {
         const val ACTION_STOP = "com.example.fileshare.service.action.STOP"
 
         private const val ASSET_INDEX_HTML = "index.html"
-        private const val BUFFER_SIZE = 64 * 1024
+
+        private const val MANIFEST_JSON =
+            "{\"name\":\"FileShare\",\"short_name\":\"FileShare\"," +
+                "\"start_url\":\"/\",\"scope\":\"/\",\"display\":\"standalone\"," +
+                "\"background_color\":\"#090c10\",\"theme_color\":\"#0284c7\"," +
+                "\"icons\":[{\"src\":\"/apple-touch-icon.png\",\"sizes\":\"180x180\"," +
+                "\"type\":\"image/png\",\"purpose\":\"any\"}]}"
+        private const val BUFFER_SIZE = 1024 * 1024
+
+        /** How often the receive animation may be updated while bytes flow. */
+        private const val PROGRESS_INTERVAL_MS = 100L
         private const val MAX_FAILED_ATTEMPTS = 5
         private const val BASE_LOCKOUT_MS = 30_000L
         private const val MAX_LOCKOUT_MS = 5 * 60_000L
@@ -113,6 +130,9 @@ class FileShareServerService : Service() {
         @Volatile
         var failed = false
     }
+
+    /** Home-screen icon, drawn once on the phone so the page needs no image file. */
+    private val iconPng: ByteArray by lazy { buildIconPng() }
 
     private var stopServerAction: (() -> Unit)? = null
     private var indexHtml: String = "<h1>FileShare</h1><p>Web UI not available.</p>"
@@ -155,6 +175,8 @@ class FileShareServerService : Service() {
 
         if (stopServerAction != null) return
 
+        failedAttempts.clear()
+
         try {
             val embedded = embeddedServer(CIO, host = "0.0.0.0", port = PORT) {
                 configureRoutes()
@@ -177,7 +199,11 @@ class FileShareServerService : Service() {
     private fun observePin() {
         notificationJob?.cancel()
         notificationJob = serviceScope.launch {
-            TransferQueueRepository.sessionPin.collect { updateNotification() }
+            TransferQueueRepository.sessionPin.collect {
+                // A new PIN starts a clean slate for every PC.
+                failedAttempts.clear()
+                updateNotification()
+            }
         }
     }
 
@@ -291,6 +317,10 @@ class FileShareServerService : Service() {
         routing {
             // Zero-install web UI (the page itself asks for the PIN)
             get("/") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@get
+                }
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.respondText(indexHtml, ContentType.Text.Html)
             }
@@ -299,8 +329,28 @@ class FileShareServerService : Service() {
                 call.respond(HttpStatusCode.NoContent)
             }
 
+            // An iPhone (or an Android browser) can add this page to the home screen:
+            // these two files give it a name, a colour and an icon. The page is then an
+            // app on the phone without an install and without an app store.
+            get("/manifest.webmanifest") {
+                call.response.header(HttpHeaders.CacheControl, "no-cache")
+                call.respondText(
+                    MANIFEST_JSON,
+                    ContentType.parse("application/manifest+json")
+                )
+            }
+
+            get("/apple-touch-icon.png") {
+                call.response.header(HttpHeaders.CacheControl, "max-age=86400")
+                call.respondBytes(iconPng, ContentType.Image.PNG)
+            }
+
             // List queued files as JSON. Cheap polling: the browser sends back the ETag.
             get("/api/files") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@get
+                }
                 if (!authorize(call)) return@get
 
                 val etag = "W/\"${TransferQueueRepository.revision}\""
@@ -322,6 +372,10 @@ class FileShareServerService : Service() {
             // missing/unreadable file is reported as an error instead of being saved as
             // an error page. HEAD never transfers the file contents.
             head("/api/download/{id}") {
+                if (!pcBrowserAllowed()) {
+                    call.respond(HttpStatusCode.NotFound)
+                    return@head
+                }
                 if (!authorize(call)) return@head
 
                 val id = call.parameters["id"]
@@ -346,6 +400,10 @@ class FileShareServerService : Service() {
 
             // Stream one file by ID.
             get("/api/download/{id}") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@get
+                }
                 if (!authorize(call)) return@get
 
                 val id = call.parameters["id"]
@@ -438,6 +496,10 @@ class FileShareServerService : Service() {
 
             // Save one file uploaded from the PC into Downloads/FileShare.
             post("/api/upload") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
                 if (!authorize(call)) return@post
 
                 val rawName = call.request.queryParameters["name"]
@@ -479,14 +541,162 @@ class FileShareServerService : Service() {
                 }
             }
 
+            // ------------------------------------------------ Wi-Fi phone-to-phone
+
+            // Step 1: the sending phone asks. The user answers here (or "Always accept").
+            post("/api/peer/offer") {
+                if (!NearbyTransferManager.isAdvertising.value) {
+                    call.respondText(
+                        "Receiving is off on this phone.",
+                        status = HttpStatusCode.Conflict
+                    )
+                    return@post
+                }
+                val body = runCatching { JSONObject(call.receiveText()) }.getOrNull()
+                val deviceName = body?.optString("deviceName").orEmpty()
+                    .ifBlank { "Nearby phone" }
+                    .take(40)
+                val count = body?.optInt("fileCount", 1)?.coerceIn(1, 500) ?: 1
+                val total = body?.optLong("totalBytes", 0L) ?: 0L
+                val id = UUID.randomUUID().toString()
+                LanInbox.clearStale()
+                AppPreferences.ensureLoaded(this@FileShareServerService)
+                val accepted = AppPreferences.nearbyAutoAccept.value ||
+                    AppPreferences.isTrustedPeer(this@FileShareServerService, deviceName)
+                if (accepted) {
+                    LanInbox.decide(id, true)
+                    NearbyTransferManager.beginLanReceive(deviceName, count, total)
+                } else {
+                    LanInbox.propose(
+                        LanInbox.Offer(id, deviceName, count, total, System.currentTimeMillis())
+                    )
+                }
+                call.respondText(
+                    JSONObject().put("id", id).toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            // Step 2: the sender polls until the answer is in.
+            get("/api/peer/offer/{id}") {
+                val id = call.parameters["id"].orEmpty()
+                val state = when (LanInbox.decision(id)) {
+                    true -> "accepted"
+                    false -> "rejected"
+                    null -> "pending"
+                }
+                call.respondText(
+                    JSONObject().put("state", state).toString(),
+                    ContentType.Application.Json
+                )
+            }
+
+            // Step 3: one file per request, streamed straight into Downloads/FileShare.
+            post("/api/peer/file/{id}") {
+                val id = call.parameters["id"].orEmpty()
+                if (LanInbox.decision(id) != true) {
+                    call.respondText(
+                        "This transfer was not accepted.",
+                        status = HttpStatusCode.Forbidden
+                    )
+                    return@post
+                }
+                val name = sanitizeFileName(
+                    call.request.queryParameters["name"] ?: "received-file"
+                )
+                AppPreferences.ensureLoaded(this@FileShareServerService)
+                val expected = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
+                NearbyTransferManager.markLanReceiveFlowing(name, expected)
+                var received = 0L
+                var lastReport = 0L
+                val saved = try {
+                    val result = NearbyFileStore.save(
+                        this@FileShareServerService,
+                        name,
+                        ProgressInputStream(call.receiveChannel().toInputStream()) { bytes ->
+                            received = bytes
+                            // One state copy per 100 ms is enough for the HUD; the exact
+                            // final value is sent below.
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastReport >= PROGRESS_INTERVAL_MS) {
+                                lastReport = now
+                                NearbyTransferManager.reportLanReceive(bytes)
+                            }
+                        },
+                        AppPreferences.skipIdenticalFiles.value,
+                        expectedSize = expected
+                    )
+                    // Send the exact final value, whatever the throttle did above.
+                    NearbyTransferManager.reportLanReceive(received)
+                    result
+                } catch (e: Exception) {
+                    Log.w(TAG, "Wi-Fi upload failed", e)
+                    null
+                }
+                val uri = saved?.uri
+                if (uri != null) {
+                    NearbyTransferManager.showMessage("Received $name over Wi-Fi")
+                    TransferQueueRepository.enqueue(
+                        QueuedItem(
+                            fileName = name,
+                            mimeType = NearbyFileStore.mimeFor(name),
+                            sizeBytes = saved.sizeBytes,
+                            contentUri = uri,
+                            status = QueuedItem.STATUS_RECEIVED
+                        )
+                    )
+                    call.respondText(
+                        JSONObject().put("saved", name).toString(),
+                        ContentType.Application.Json
+                    )
+                } else if (saved?.skippedAsDuplicate == true) {
+                    call.respondText(
+                        JSONObject().put("skipped", saved.duplicateOf ?: name).toString(),
+                        ContentType.Application.Json
+                    )
+                } else {
+                    call.respondText(
+                        "Could not save the file on the phone.",
+                        status = HttpStatusCode.InternalServerError
+                    )
+                }
+            }
+
+            // Step 4: close the offer and settle the animation.
+            post("/api/peer/done/{id}") {
+                val id = call.parameters["id"].orEmpty()
+                val accepted = LanInbox.decision(id) == true
+                LanInbox.forget(id)
+                if (accepted) NearbyTransferManager.finishLanReceive(true, null)
+                call.respondText("done")
+            }
+
             // Clear the whole queue
             post("/api/clear") {
+                if (!pcBrowserAllowed()) {
+                    call.respondText(pcBrowserClosedText(), status = HttpStatusCode.NotFound)
+                    return@post
+                }
                 if (!authorize(call)) return@post
                 TransferQueueRepository.clear()
                 call.respondText("Queue cleared")
             }
         }
     }
+
+    /**
+     * The PC page is only served while the USB rule allows it. Phone-to-phone endpoints
+     * stay available, because they need no PC.
+     */
+    private fun pcBrowserAllowed(): Boolean {
+        AppPreferences.ensureLoaded(this)
+        if (!AppPreferences.usbOnlyServer.value) return true
+        return UsbLink.isConnected(this)
+    }
+
+    private fun pcBrowserClosedText(): String =
+        "Connect the USB cable to use the PC page, or turn off " +
+            "\"Only when USB is connected\" in FileShare Settings."
 
     /**
      * Validates the PIN, applies escalating lockouts for repeated wrong guesses and
@@ -498,8 +708,31 @@ class FileShareServerService : Service() {
         } catch (e: Exception) {
             "unknown"
         }
-        val state = failedAttempts.getOrPut(client) { AttemptState() }
+        // Only a PIN that was actually sent counts as an attempt. A pasted PIN may carry
+        // a space, so the value is trimmed before the comparison.
+        val rawPin = call.request.queryParameters["pin"] ?: call.request.headers["X-Pin"]
+        val pin = rawPin?.trim()
+        val expected = TransferQueueRepository.sessionPin.value
+        if (!pin.isNullOrEmpty() && pin == expected) {
+            val state = failedAttempts.getOrPut(client) { AttemptState() }
+            synchronized(state) {
+                state.failures = 0
+                state.blockedUntil = 0L
+            }
+            return true
+        }
+
         val now = System.currentTimeMillis()
+        val state = failedAttempts.getOrPut(client) { AttemptState() }
+
+        // A correct PIN always works, even during a lockout. The lockout only slows
+        // guessing; it must never lock the owner out of their own phone.
+        if (pin.isNullOrEmpty()) {
+            // No PIN was sent, so this is not a guess. Answer without counting it, or a
+            // stray request could lock the PC out before the user types anything.
+            call.respond(HttpStatusCode.Unauthorized)
+            return false
+        }
 
         val blockedFor = synchronized(state) {
             if (state.blockedUntil > now) state.blockedUntil - now else 0L
@@ -514,15 +747,6 @@ class FileShareServerService : Service() {
             return false
         }
 
-        val pin = call.request.queryParameters["pin"] ?: call.request.headers["X-Pin"]
-        if (pin != null && pin == TransferQueueRepository.sessionPin.value) {
-            synchronized(state) {
-                state.failures = 0
-                state.blockedUntil = 0L
-            }
-            return true
-        }
-
         synchronized(state) {
             state.failures++
             if (state.failures >= MAX_FAILED_ATTEMPTS) {
@@ -532,8 +756,54 @@ class FileShareServerService : Service() {
                 state.blockedUntil = now + lockout
             }
         }
+        // Keep the table small: drop clients that are not locked and have no strikes.
+        if (failedAttempts.size > 128) {
+            failedAttempts.keys
+                .filter { key ->
+                    key != client && failedAttempts[key]?.let {
+                        it.failures == 0 && it.blockedUntil <= now
+                    } == true
+                }
+                .forEach { key -> failedAttempts.remove(key) }
+        }
         call.respond(HttpStatusCode.Unauthorized)
         return false
+    }
+
+    private fun buildIconPng(): ByteArray {
+        val size = 180
+        val bitmap = android.graphics.Bitmap.createBitmap(
+            size,
+            size,
+            android.graphics.Bitmap.Config.ARGB_8888
+        )
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.drawColor(0xFF090C10.toInt())
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        paint.color = 0xFF38BDF8.toInt()
+        val inset = size * 0.2f
+        canvas.drawRoundRect(
+            inset,
+            inset,
+            size - inset,
+            size - inset,
+            size * 0.14f,
+            size * 0.14f,
+            paint
+        )
+        paint.color = 0xFF04121C.toInt()
+        val cx = size / 2f
+        canvas.drawRect(cx - 7f, inset + 16f, cx + 7f, size - inset - 40f, paint)
+        val arrow = android.graphics.Path().apply {
+            moveTo(cx - 28f, size - inset - 46f)
+            lineTo(cx + 28f, size - inset - 46f)
+            lineTo(cx, size - inset - 14f)
+            close()
+        }
+        canvas.drawPath(arrow, paint)
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+        return out.toByteArray()
     }
 
     private fun humanSize(bytes: Long): String = when {

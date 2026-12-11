@@ -340,4 +340,5 @@ styleable GradientColorItem android_color android_offset
 styleable LoadingImageView circleCrop imageAspectRatio imageAspectRatioAdjust
 styleable SignInButton buttonSize colorScheme scopeUris
 xml apduservice
+xml file_paths
 xml nfc_tech_filter

@@ -20,6 +20,8 @@ import org.json.JSONObject
 
     private const val FILE_NAME = "fileshare_prefs"
     private const val KEY_AUTO_START = "auto_start_server"
+    private const val KEY_USB_ONLY = "usb_only_server"
+    private const val KEY_REDUCE_MOTION = "reduce_motion"
     private const val KEY_KEEP_AFTER_DOWNLOAD = "keep_after_download"
     private const val KEY_NEARBY_AUTO_ACCEPT = "nearby_auto_accept"
     private const val KEY_FLOW_DIRECTION = "flow_direction"
@@ -28,6 +30,8 @@ import org.json.JSONObject
     private const val KEY_TRUSTED_PEERS = "trusted_peers"
     private const val KEY_AUTO_HIDE_VISIBLE = "auto_hide_visible"
     private const val KEY_SKIP_IDENTICAL = "skip_identical"
+    private const val KEY_USB_ONLY_CHOSEN = "usb_only_chosen"
+    private const val KEY_FORCE_DARK = "force_dark"
 
     /** How long an accepted phone keeps skipping the confirmation prompt. */
     private const val TRUST_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
@@ -38,6 +42,14 @@ import org.json.JSONObject
     /** Server starts by default so the PC can connect without an extra tap. */
     private val _autoStartServer = MutableStateFlow(true)
     val autoStartServer: StateFlow<Boolean> = _autoStartServer.asStateFlow()
+
+    /** When on, the PC server starts only while a USB data link is present. */
+    private val _usbOnlyServer = MutableStateFlow(false)
+    val usbOnlyServer: StateFlow<Boolean> = _usbOnlyServer.asStateFlow()
+
+    /** When on, transitions become short cross-fades instead of full motion. */
+    private val _reduceMotion = MutableStateFlow(false)
+    val reduceMotion: StateFlow<Boolean> = _reduceMotion.asStateFlow()
 
     /** When on, a downloaded file stays in the queue instead of being removed. */
     private val _keepAfterDownload = MutableStateFlow(false)
@@ -71,6 +83,13 @@ import org.json.JSONObject
     private val _skipIdenticalFiles = MutableStateFlow(true)
     val skipIdenticalFiles: StateFlow<Boolean> = _skipIdenticalFiles.asStateFlow()
 
+    /**
+     * When on, the app is always dark. When off, it follows the phone's own setting.
+     * These are the only two choices, so one switch is enough.
+     */
+    private val _forceDark = MutableStateFlow(false)
+    val forceDark: StateFlow<Boolean> = _forceDark.asStateFlow()
+
     @Volatile
     private var loaded = false
 
@@ -78,6 +97,12 @@ import org.json.JSONObject
         if (loaded) return
         val prefs = prefs(context)
         _autoStartServer.value = prefs.getBoolean(KEY_AUTO_START, true)
+        // Older builds shipped with this rule on, which closed the PC page over Wi-Fi.
+        // Only honour it once the user has actually chosen a value.
+        val usbOnlyChosen = prefs.getBoolean(KEY_USB_ONLY_CHOSEN, false)
+        _usbOnlyServer.value = usbOnlyChosen && prefs.getBoolean(KEY_USB_ONLY, false)
+        if (!usbOnlyChosen) prefs.edit().putBoolean(KEY_USB_ONLY, false).apply()
+        _reduceMotion.value = prefs.getBoolean(KEY_REDUCE_MOTION, false)
         _keepAfterDownload.value = prefs.getBoolean(KEY_KEEP_AFTER_DOWNLOAD, false)
         _nearbyAutoAccept.value = prefs.getBoolean(KEY_NEARBY_AUTO_ACCEPT, false)
         _flowDirection.value = TransferFlowDirection.fromWire(prefs.getString(KEY_FLOW_DIRECTION, null))
@@ -86,12 +111,28 @@ import org.json.JSONObject
         _trustedPeers.value = readTrusted(prefs).map { it.name }
         _autoHideVisible.value = prefs.getBoolean(KEY_AUTO_HIDE_VISIBLE, true)
         _skipIdenticalFiles.value = prefs.getBoolean(KEY_SKIP_IDENTICAL, true)
+        _forceDark.value = prefs.getBoolean(KEY_FORCE_DARK, false)
         loaded = true
     }
 
     fun setAutoStartServer(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_START, enabled).apply()
         _autoStartServer.value = enabled
+        loaded = true
+    }
+
+    fun setUsbOnlyServer(context: Context, enabled: Boolean) {
+        prefs(context).edit()
+            .putBoolean(KEY_USB_ONLY, enabled)
+            .putBoolean(KEY_USB_ONLY_CHOSEN, true)
+            .apply()
+        _usbOnlyServer.value = enabled
+        loaded = true
+    }
+
+    fun setReduceMotion(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_REDUCE_MOTION, enabled).apply()
+        _reduceMotion.value = enabled
         loaded = true
     }
 
@@ -116,6 +157,12 @@ import org.json.JSONObject
     fun setOverlayAnimation(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_OVERLAY_ANIMATION, enabled).apply()
         _overlayAnimation.value = enabled
+        loaded = true
+    }
+
+    fun setForceDark(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FORCE_DARK, enabled).apply()
+        _forceDark.value = enabled
         loaded = true
     }
 

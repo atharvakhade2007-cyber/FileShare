@@ -58,7 +58,10 @@
         android:protectionLevel="signature" />
 
     <uses-permission android:name="com.example.fileshare.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
-
+    <!--
+        Phone-to-phone transfers POST to the other phone's own server on the local
+        network over plain HTTP, which Android blocks by default.
+    -->
     <application
         android:allowBackup="true"
         android:appComponentFactory="androidx.core.app.CoreComponentFactory"
@@ -68,7 +71,8 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar" >
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:usesCleartextTraffic="true" >
         <activity
             android:name="com.example.fileshare.MainActivity"
             android:exported="true"
@@ -114,6 +118,20 @@
                 android:name="android.nfc.action.TECH_DISCOVERED"
                 android:resource="@xml/nfc_tech_filter" />
         </activity>
+
+        <!--
+            Lets the system camera write the photo of a pairing code into our own cache,
+            so reading a code needs no storage permission.
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.example.fileshare.files"
+            android:exported="false"
+            android:grantUriPermissions="true" >
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Draws the transfer HUD above other apps when the user allowed overlays -->
         <service

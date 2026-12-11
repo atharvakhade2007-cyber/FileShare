@@ -6,10 +6,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Log
 import com.example.fileshare.discovery.VisibilityTileService
 import com.example.fileshare.model.QueuedItem
+import com.example.fileshare.network.LanDiscovery
+import com.example.fileshare.network.LanPeer
+import com.example.fileshare.network.LanSender
 import com.example.fileshare.prefs.AppPreferences
 import com.example.fileshare.repository.TransferQueueRepository
 import com.example.fileshare.transfer.OverlayHudService
@@ -121,6 +125,13 @@ object NearbyTransferManager {
     /** Single source of truth for the sharing animation overlay. */
     private val _session = MutableStateFlow<TransferSession?>(null)
     val session: StateFlow<TransferSession?> = _session.asStateFlow()
+
+    /** Last time a payload's progress was published, so the UI updates ~10 times a second. */
+    private val lastProgressAt = ConcurrentHashMap<Long, Long>()
+
+    /** Last time the Wi-Fi receive counter was published. */
+    @Volatile
+    private var lanReceiveReportedAt = 0L
 
     private var clientRef: ConnectionsClient? = null
     private var appContext: Context? = null
@@ -247,6 +258,15 @@ object NearbyTransferManager {
                 scheduleVisibilityAutoOff()
             }
             .addOnFailureListener { error ->
+                // A registration that is still live makes the next start fail with 8001.
+                // That phone is already visible, so this is success, not an error.
+                if (statusCode(error) == ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING) {
+                    _isAdvertising.value = true
+                    _message.value = "This phone is visible to nearby FileShare devices."
+                    VisibilityTileService.requestRefresh(appContext)
+                    scheduleVisibilityAutoOff()
+                    return@addOnFailureListener
+                }
                 Log.w(TAG, "Could not advertise", error)
                 _isAdvertising.value = false
                 _message.value = "Could not become visible: ${describe(error)}"
@@ -287,6 +307,10 @@ object NearbyTransferManager {
                 _message.value = "Looking for nearby phones…"
             }
             .addOnFailureListener { error ->
+                if (statusCode(error) == ConnectionsStatusCodes.STATUS_ALREADY_DISCOVERING) {
+                    _isDiscovering.value = true
+                    return@addOnFailureListener
+                }
                 Log.w(TAG, "Could not discover", error)
                 _isDiscovering.value = false
                 if (pendingTapTarget != null || _session.value?.phase == TransferSession.Phase.HANDSHAKING) {
@@ -301,6 +325,148 @@ object NearbyTransferManager {
         val client = clientRef ?: return
         runCatching { client.stopDiscovery() }
         _isDiscovering.value = false
+    }
+
+    // --------------------------------------------------------------- Wi-Fi (LAN)
+
+    private val _lanPeers = MutableStateFlow<List<LanPeer>>(emptyList())
+    val lanPeers: StateFlow<List<LanPeer>> = _lanPeers.asStateFlow()
+
+    @Volatile
+    private var lanReceiveSession = 0L
+
+    /** Makes this phone visible on Wi-Fi with mDNS, so no Bluetooth is needed. */
+    fun startLanAdvertising(context: Context) {
+        LanDiscovery.advertise(context, localBaseName(), LanDiscovery.LAN_PORT)
+    }
+
+    fun stopLanAdvertising() {
+        LanDiscovery.stopAdvertising()
+    }
+
+    fun startLanDiscovery(context: Context) {
+        LanDiscovery.discover(
+            context,
+            onPeer = { peer ->
+                _lanPeers.value = _lanPeers.value.filterNot { it.id == peer.id } + peer
+            },
+            onLost = { id ->
+                _lanPeers.value = _lanPeers.value.filterNot { it.id == id }
+            }
+        )
+    }
+
+    fun stopLanDiscovery() {
+        appContext?.let { LanDiscovery.stopDiscovery(it) }
+        _lanPeers.value = emptyList()
+    }
+
+    /** Display name of a picked file, for the transfer capsule. */
+    private fun displayNameOf(context: Context, uri: Uri): String =
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty().ifBlank { "file" }
+
+    /** Sends files over Wi-Fi to a phone found with mDNS. */
+    fun sendOverLan(
+        context: Context,
+        peer: LanPeer,
+        uris: List<Uri>,
+        direction: TransferFlowDirection
+    ) {
+        if (uris.isEmpty()) {
+            _message.value = "Choose files first."
+            return
+        }
+        // One file: show its real name, so the capsule carries the right type mark.
+        val label = if (uris.size == 1) displayNameOf(context, uris.first()) else "${uris.size} files"
+        val session = startSession(
+            phase = TransferSession.Phase.HANDSHAKING,
+            outgoing = true,
+            direction = direction,
+            fileName = label,
+            deviceName = peer.name,
+            total = 0L
+        )
+        LanSender.send(
+            context = context,
+            peer = peer,
+            uris = uris,
+            onState = { state ->
+                when (state) {
+                    "waiting" -> _message.value = "Waiting for ${peer.name} to accept…"
+                    "accepted" -> _message.value = "Sending to ${peer.name} over Wi-Fi…"
+                }
+            },
+            onProgress = { bytes, total ->
+                val current = _session.value
+                if (current != null && current.id == session) {
+                    _session.value = current.copy(
+                        phase = TransferSession.Phase.FLOWING,
+                        fileName = label,
+                        bytes = bytes,
+                        total = if (total > 0L) total else current.total
+                    )
+                }
+            },
+            onDone = { ok, note ->
+                _message.value = when {
+                    note != null -> note
+                    ok -> "Sent to ${peer.name} over Wi-Fi."
+                    else -> "Could not finish the Wi-Fi transfer."
+                }
+                finishSession(ok, session)
+            }
+        )
+    }
+
+    /** Receiver side: shows the HUD before the first byte lands. */
+    fun beginLanReceive(deviceName: String, fileCount: Int, totalBytes: Long) {
+        lanReceiveSession = startSession(
+            phase = TransferSession.Phase.HANDSHAKING,
+            outgoing = false,
+            direction = TransferFlowDirection.Default,
+            fileName = if (fileCount == 1) "Incoming file…" else "$fileCount incoming files…",
+            deviceName = deviceName,
+            total = totalBytes
+        )
+    }
+
+    fun markLanReceiveFlowing(fileName: String, totalBytes: Long) {
+        val current = _session.value ?: return
+        if (current.id != lanReceiveSession) return
+        _session.value = current.copy(
+            phase = TransferSession.Phase.FLOWING,
+            fileName = fileName,
+            total = if (totalBytes > 0L) totalBytes else current.total
+        )
+    }
+
+    fun reportLanReceive(bytes: Long) {
+        val current = _session.value ?: return
+        if (current.id != lanReceiveSession) return
+        val now = SystemClock.elapsedRealtime()
+        // Copying the session thousands of times a second only costs frames. Ten updates
+        // a second look the same to the eye.
+        if (now - lanReceiveReportedAt < 100L && (current.total <= 0L || bytes < current.total)) {
+            return
+        }
+        lanReceiveReportedAt = now
+        _session.value = current.copy(bytes = bytes)
+    }
+
+    fun finishLanReceive(success: Boolean, note: String?) {
+        if (note != null) _message.value = note
+        finishSession(success, lanReceiveSession)
     }
 
     // --------------------------------------------------------------- connecting
@@ -641,7 +807,7 @@ object NearbyTransferManager {
         val temp = try {
             val file = File.createTempFile("share-", ".tmp", context.cacheDir)
             context.contentResolver.openInputStream(uri)?.use { input ->
-                file.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+                file.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
             } ?: return null
             file
         } catch (e: Exception) {
@@ -702,7 +868,13 @@ object NearbyTransferManager {
                 if (input == null) {
                     _message.value = "Could not read $name."
                 } else {
-                    val result = NearbyFileStore.save(context, name, input, skipIdentical)
+                    val result = NearbyFileStore.save(
+                        context = context,
+                        rawName = name,
+                        input = input,
+                        skipIdentical = skipIdentical,
+                        expectedSize = totalBytes
+                    )
                     when {
                         result.uri != null -> {
                             savedUri = result.uri
@@ -1002,16 +1174,23 @@ object NearbyTransferManager {
             val transfer = _transfers.value.firstOrNull { it.payloadId == id } ?: return
             when (update.status) {
                 PayloadTransferUpdate.Status.IN_PROGRESS -> {
-                    updateTransfer(id) {
-                        it.copy(
-                            bytesTransferred = update.bytesTransferred,
-                            totalBytes = if (update.totalBytes > 0) update.totalBytes else it.totalBytes
-                        )
+                    val now = SystemClock.elapsedRealtime()
+                    val last = lastProgressAt.put(id, now) ?: 0L
+                    val finished = update.totalBytes > 0L &&
+                        update.bytesTransferred >= update.totalBytes
+                    if (now - last >= 100L || finished) {
+                        updateTransfer(id) {
+                            it.copy(
+                                bytesTransferred = update.bytesTransferred,
+                                totalBytes = if (update.totalBytes > 0) update.totalBytes else it.totalBytes
+                            )
+                        }
+                        updateSessionFrom(transfer, update.bytesTransferred, update.totalBytes)
                     }
-                    updateSessionFrom(transfer, update.bytesTransferred, update.totalBytes)
                 }
 
                 PayloadTransferUpdate.Status.SUCCESS -> {
+                    lastProgressAt.remove(id)
                     val finalBytes = update.totalBytes.coerceAtLeast(transfer.totalBytes)
                     updateTransfer(id) {
                         it.copy(
@@ -1042,6 +1221,7 @@ object NearbyTransferManager {
                 }
 
                 else -> {
+                    lastProgressAt.remove(id)
                     if (transfer.direction == Direction.SEND) {
                         updateTransfer(id) { it.copy(state = State.FAILED) }
                         releaseSendPayload(id)

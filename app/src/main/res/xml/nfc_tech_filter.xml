@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Technologies a tapped FileShare phone exposes through host card emulation. Listing them
-  here lets Android launch TapShareActivity straight from another app or the home screen.
+  Only a hosted card-emulation tag answers to our application id, and Android lists such a
+  tag as IsoDep. Plain NFC stickers, tags and most cards do not have IsoDep, so touching
+  them no longer opens TapShareActivity at all.
 -->
 <resources>
     <tech-list>
         <tech>android.nfc.tech.IsoDep</tech>
-    </tech-list>
-    <tech-list>
-        <tech>android.nfc.tech.NfcA</tech>
     </tech-list>
 </resources>

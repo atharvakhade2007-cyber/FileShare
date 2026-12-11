@@ -11,6 +11,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +40,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -53,38 +57,55 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.example.fileshare.discovery.VisibilityTileService
 import com.example.fileshare.model.QueuedItem
 import com.example.fileshare.nearby.NearbyFileStore
 import com.example.fileshare.nearby.NearbyTransferManager
 import com.example.fileshare.nearby.NearbyViewModel
+import com.example.fileshare.network.LanDiscovery
+import com.example.fileshare.network.LanInbox
+import com.example.fileshare.network.LanPeer
+import com.example.fileshare.network.NetworkMonitor
 import com.example.fileshare.nfc.NfcTapHandshakeManager
 import com.example.fileshare.prefs.AppPreferences
+import com.example.fileshare.repository.FolderZip
 import com.example.fileshare.transfer.TransferFlowDirection
 import com.example.fileshare.ui.components.AddFileTile
+import com.example.fileshare.ui.components.FilePreviewDialog
 import com.example.fileshare.ui.components.DeviceRadar
 import com.example.fileshare.ui.components.FileChip
 import com.example.fileshare.ui.components.GlyphTile
 import com.example.fileshare.ui.components.GroupedCard
 import com.example.fileshare.ui.components.GroupedSurface
+import com.example.fileshare.ui.components.QrPair
 import com.example.fileshare.ui.components.SectionLabel
+import com.example.fileshare.ui.components.TransferArrow
 import com.example.fileshare.ui.theme.AppMotion
 import com.example.fileshare.ui.theme.LocalGroupedColors
 import com.example.fileshare.ui.theme.PillShape
 import com.example.fileshare.ui.theme.withTabularNumbers
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-private fun wifiOn(context: Context): Boolean {
+internal fun wifiOn(context: Context): Boolean {
     val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         ?: return false
     val network = manager.activeNetwork
@@ -94,7 +115,7 @@ private fun wifiOn(context: Context): Boolean {
         || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
 }
 
-private fun nearbyPermissions(): List<String> {
+internal fun nearbyPermissions(): List<String> {
     val permissions = mutableListOf<String>()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         permissions += Manifest.permission.NEARBY_WIFI_DEVICES
@@ -109,7 +130,7 @@ private fun nearbyPermissions(): List<String> {
     return permissions
 }
 
-private fun missingNearbyPermissions(context: Context): List<String> =
+internal fun missingNearbyPermissions(context: Context): List<String> =
     nearbyPermissions().filter {
         ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
     }
@@ -124,12 +145,15 @@ private fun missingNearbyPermissions(context: Context): List<String> =
 fun NearbyHome(
     viewModel: NearbyViewModel,
     queuedFiles: List<QueuedItem>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRemoveQueued: (String) -> Unit = {},
+    onAddFile: (Uri, String, Long, String) -> Unit = { _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     val grouped = LocalGroupedColors.current
 
     val devices by viewModel.devices.collectAsState()
+    val lanPeers by viewModel.lanPeers.collectAsState()
     val transfers by viewModel.transfers.collectAsState()
     val visible by viewModel.isAdvertising.collectAsState()
     val connected by viewModel.connectedDevice.collectAsState()
@@ -141,11 +165,28 @@ fun NearbyHome(
     val trustedPeers by viewModel.trustedPeers.collectAsState()
     val autoHideVisible by viewModel.autoHideVisible.collectAsState()
     val skipIdentical by viewModel.skipIdenticalFiles.collectAsState()
+    val offer by LanInbox.offer.collectAsState()
 
-    var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+    // Files picked for this send only. Saved so a rotation does not lose the list.
+    var picked by rememberSaveable(stateSaver = pickedSaver) {
+        mutableStateOf<List<PickedFile>>(emptyList())
+    }
     var choosingDevice by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var nfcListening by remember { mutableStateOf(false) }
+    var previewFile by remember { mutableStateOf<PreviewTarget?>(null) }
+    var showPairQr by remember { mutableStateOf(false) }
+    // One button opens the picker. The menu picks between files and a whole folder,
+    // so there is no second row of buttons.
+    var pickMenu by remember { mutableStateOf(false) }
+    var captureUri by remember { mutableStateOf<Uri?>(null) }
+    // The address this phone answers on, shown inside its own pairing code.
+    val pairHost = remember(context) {
+        runCatching {
+            NetworkMonitor(context.applicationContext).currentStatus().ipAddress
+        }.getOrNull()
+    }
     var showSetup by remember { mutableStateOf(false) }
     var showNameEditor by remember { mutableStateOf(false) }
     var nameDraft by remember { mutableStateOf("") }
@@ -171,8 +212,8 @@ fun NearbyHome(
     // Only files that still need to be sent are candidates. Already sent or received
     // entries stay in the PC list but must not be re-sent by accident.
     val sendableFiles = queuedFiles.filter { it.status == QueuedItem.STATUS_QUEUED }
-    val shareUris: List<Uri> = if (pendingUris.isNotEmpty()) {
-        pendingUris
+    val shareUris: List<Uri> = if (picked.isNotEmpty()) {
+        picked.map { it.uri }
     } else {
         sendableFiles.map { it.contentUri }
     }
@@ -301,8 +342,8 @@ fun NearbyHome(
                 viewModel.connectFromTap(context, name, direction, shareUris)
             },
             onNothing = {
-                nfcListening = false
-                viewModel.showMessage("That tag is not a FileShare phone.")
+                // Not a FileShare phone, or that phone is not receiving. Keep the reader
+                // armed and show nothing: a stray tag must not disturb the sender.
             }
         )
         nfcListening = started
@@ -315,49 +356,97 @@ fun NearbyHome(
         onDispose { (context as? Activity)?.let { NfcTapHandshakeManager.stopReader(it) } }
     }
 
-            val pickLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.OpenMultipleDocuments()
-        ) { picked ->
-            if (picked.isNotEmpty()) {
-                pendingUris = picked
-                choosingDevice = true
-                withPermissions { viewModel.startSearch(context) }
+    val pickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            // Add to the rail and stay here, so the list can be checked and edited
+            // before any phone is chosen.
+            scope.launch {
+                val described = withContext(Dispatchers.IO) {
+                    uris.map { describePickedFile(context, it) }
+                }
+                val known = picked.map { it.uri }.toSet()
+                picked = picked + described.filterNot { it.uri in known }
             }
         }
+    }
+
+    // A whole folder becomes one .zip item, built off the main thread.
+    val folderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { tree ->
+        if (tree == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            viewModel.showMessage("Packing the folder…")
+            val zipped = withContext(Dispatchers.IO) { FolderZip.zip(context, tree) }
+            if (zipped == null) {
+                viewModel.showMessage("Could not read that folder.")
+            } else {
+                onAddFile(zipped.uri, zipped.name, zipped.size, "application/zip")
+                viewModel.showMessage("${zipped.name} is ready to send.")
+            }
+        }
+    }
+
+    // Reading a pairing code takes one photo with the system camera app.
+    val scanLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val photo = captureUri
+        captureUri = null
+        if (!ok || photo == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val peer = withContext(Dispatchers.IO) { QrPair.decode(context, photo) }
+            when {
+                peer == null -> viewModel.showMessage("That photo has no FileShare pairing code.")
+                shareUris.isEmpty() -> viewModel.showMessage("Choose files first, then scan.")
+                else -> {
+                    viewModel.showMessage("Sending to ${peer.name} over Wi-Fi…")
+                    viewModel.sendToLan(context, peer, shareUris, direction)
+                    picked = emptyList()
+                }
+            }
+        }
+    }
+
+    fun scanPairCode() {
+        val dir = java.io.File(context.cacheDir, "pair")
+        if (!dir.exists()) dir.mkdirs()
+        val file = java.io.File(dir, "scan.jpg")
+        file.delete()
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        }.getOrNull()
+        if (uri == null) {
+            viewModel.showMessage("Could not open the camera.")
+            return
+        }
+        captureUri = uri
+        scanLauncher.launch(uri)
+    }
 
     Column(modifier = modifier) {
-        Row(
+        Text(
+            text = when {
+                connected != null -> "Connected to $connected"
+                visible -> "Receiving is on"
+                else -> "Not discoverable"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (visible) grouped.brand else grouped.onPill,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Nearby",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = when {
-                        connected != null -> "Connected to $connected"
-                        visible -> "Receiving is on"
-                        else -> "Not discoverable"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (visible) grouped.brand else grouped.onPill
-                )
-            }
-            TextButton(onClick = { showSetup = true }) { Text("Setup") }
-        }
+                .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 2.dp)
+        )
 
         Text(
             text = if (wifiOn(context)) {
-                "Wi-Fi first: this phone can share nearby over Wi-Fi. Nearby is also available as a fallback."
+                "Wi-Fi is on. Files travel over the local network; Bluetooth only finds the other phone."
             } else if (bluetoothOn()) {
-                "Wi-Fi is off. Nearby can still work with Bluetooth and Location, but turn on Wi-Fi for faster phone-to-phone sharing."
+                "Wi-Fi is off. Nearby can still work with Bluetooth, but turn on Wi-Fi for faster transfers."
             } else {
-                "Wi-Fi is off. Nearby needs both Bluetooth and Location."
+                "Turn on Wi-Fi to share. Bluetooth is needed to find the other phone."
             },
             style = MaterialTheme.typography.bodySmall,
             color = grouped.onPill,
@@ -410,6 +499,34 @@ fun NearbyHome(
                         )
                     }
 
+                    HorizontalDivider(color = grouped.hairline)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("Share with a code", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = if (pairHost == null) {
+                                    "Join Wi-Fi to make your code"
+                                } else {
+                                    "Scan the other phone's code, or show your own"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = grouped.onPill
+                            )
+                        }
+                        TextButton(onClick = { scanPairCode() }) { Text("Scan QR") }
+                        TextButton(
+                            onClick = { showPairQr = true },
+                            enabled = pairHost != null
+                        ) { Text("My QR") }
+                    }
+
                     if (nfcAvailable) {
                         HorizontalDivider(color = grouped.hairline)
                         Row(
@@ -452,26 +569,81 @@ fun NearbyHome(
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { pickLauncher.launch(arrayOf("*/*")) }) {
-                            Text("Choose")
+                        Box {
+                            TextButton(onClick = { pickMenu = true }) { Text("Choose") }
+                            DropdownMenu(
+                                expanded = pickMenu,
+                                onDismissRequest = { pickMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Files") },
+                                    onClick = {
+                                        pickMenu = false
+                                        pickLauncher.launch(arrayOf("*/*"))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Folder (sent as one .zip)") },
+                                    onClick = {
+                                        pickMenu = false
+                                        folderLauncher.launch(null)
+                                    }
+                                )
+                            }
                         }
                     }
 
-                    if (sendableFiles.isEmpty() && pendingUris.isEmpty()) {
+                    if (picked.isEmpty() && sendableFiles.isEmpty()) {
                         Text(
-                            text = "Nothing queued yet. Pick photos, videos or any other file.",
+                            text = "Nothing queued yet. Pick files or a whole folder.",
                             style = MaterialTheme.typography.bodySmall,
                             color = grouped.onPill
                         )
                     } else {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(sendableFiles, key = { it.id }) { item -> FileChip(item) }
-                            item { AddFileTile(onClick = { pickLauncher.launch(arrayOf("*/*")) }) }
+                            items(picked, key = { it.uri.toString() }) { file ->
+                                FileChip(
+                                    fileName = file.name,
+                                    mimeType = file.mimeType,
+                                    sizeBytes = file.sizeBytes,
+                                    uri = file.uri,
+                                    onPreview = {
+                                        previewFile = PreviewTarget(file.uri, file.mimeType, file.name)
+                                    },
+                                    onRemove = {
+                                        picked = picked.filterNot { it.uri == file.uri }
+                                    }
+                                )
+                            }
+                            items(sendableFiles, key = { it.id }) { item ->
+                                FileChip(
+                                    fileName = item.fileName,
+                                    mimeType = item.mimeType,
+                                    sizeBytes = item.sizeBytes,
+                                    uri = item.contentUri,
+                                    onPreview = {
+                                        previewFile = PreviewTarget(
+                                            item.contentUri,
+                                            item.mimeType,
+                                            item.fileName
+                                        )
+                                    },
+                                    onRemove = { onRemoveQueued(item.id) }
+                                )
+                            }
+                            item { AddFileTile(onClick = { pickMenu = true }) }
                         }
                     }
 
                     Button(
-                        onClick = { beginShare() },
+                        onClick = {
+                            // With no files the button is the way in: open the picker.
+                            if (shareUris.isEmpty()) {
+                                pickLauncher.launch(arrayOf("*/*"))
+                            } else {
+                                beginShare()
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp)
@@ -515,7 +687,13 @@ fun NearbyHome(
                             searching = searching,
                             onPick = { device ->
                                 viewModel.sendTo(context, device, shareUris, direction)
-                                pendingUris = emptyList()
+                                picked = emptyList()
+                                choosingDevice = false
+                            },
+                            peers = lanPeers,
+                            onPickPeer = { peer ->
+                                viewModel.sendToLan(context, peer, shareUris, direction)
+                                picked = emptyList()
                                 choosingDevice = false
                             }
                         )
@@ -568,6 +746,93 @@ fun NearbyHome(
 
             item { Spacer(modifier = Modifier.height(4.dp)) }
         }
+    }
+
+    if (showPairQr && pairHost != null) {
+        val code = remember(pairHost, displayName) {
+            QrPair.encode(
+                LanPeer(
+                    id = pairHost,
+                    name = localName(displayName),
+                    host = pairHost,
+                    port = LanDiscovery.LAN_PORT
+                )
+            )
+        }
+        val bitmap = remember(code) { runCatching { generateQrBitmap(code, 640) }.getOrNull() }
+        AlertDialog(
+            onDismissRequest = { showPairQr = false },
+            title = { Text("Your pairing code") },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = "FileShare pairing code",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                        )
+                    }
+                    Text(
+                        text = "On the other phone, tap Scan QR at the top. " +
+                            "Both phones must be on the same Wi-Fi.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = grouped.onPill,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPairQr = false }) { Text("Close") }
+            }
+        )
+    }
+
+    val preview = previewFile
+    if (preview != null) {
+        FilePreviewDialog(
+            uri = preview.uri,
+            mimeType = preview.mimeType,
+            fileName = preview.name,
+            onDismiss = { previewFile = null }
+        )
+    }
+
+    val incomingOffer = offer
+    if (incomingOffer != null) {
+        AlertDialog(
+            onDismissRequest = { LanInbox.decide(incomingOffer.id, false) },
+            title = { Text("Incoming over Wi-Fi") },
+            text = {
+                Text(
+                    "${incomingOffer.deviceName} wants to send " +
+                        if (incomingOffer.fileCount == 1) "1 file." else "${incomingOffer.fileCount} files."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    LanInbox.decide(incomingOffer.id, true)
+                    // Manual accept must open the receive animation too, exactly like
+                    // an auto-accepted offer does on the server side.
+                    NearbyTransferManager.beginLanReceive(
+                        deviceName = incomingOffer.deviceName,
+                        fileCount = incomingOffer.fileCount,
+                        totalBytes = incomingOffer.totalBytes
+                    )
+                }) {
+                    Text("Accept")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { LanInbox.decide(incomingOffer.id, false) }) {
+                    Text("Decline")
+                }
+            }
+        )
     }
 
     if (showSetup) {
@@ -792,11 +1057,74 @@ fun NearbyHome(
     }
 }
 
-private fun localName(displayName: String): String =
+/** The file shown in the preview sheet, from either list. */
+private data class PreviewTarget(val uri: Uri, val mimeType: String, val name: String)
+
+/** A file chosen in the system picker, kept only for the send in progress. */
+internal data class PickedFile(
+    val uri: Uri,
+    val name: String,
+    val sizeBytes: Long,
+    val mimeType: String
+) {
+    fun encode(): String = "$uri\u0002$name\u0002$sizeBytes\u0002$mimeType"
+
+    companion object {
+        fun decode(raw: String): PickedFile? {
+            val parts = raw.split('\u0002')
+            if (parts.size < 4) return null
+            val uri = Uri.parse(parts[0])
+            if (uri.toString().isBlank()) return null
+            return PickedFile(
+                uri = uri,
+                name = parts[1].ifBlank { "file" },
+                sizeBytes = parts[2].toLongOrNull() ?: 0L,
+                mimeType = parts[3].ifBlank { "application/octet-stream" }
+            )
+        }
+    }
+}
+
+private val pickedSaver = listSaver<List<PickedFile>, String>(
+    save = { files -> files.map { it.encode() } },
+    restore = { rows -> rows.mapNotNull { PickedFile.decode(it) } }
+)
+
+/** Reads the name, size and type the picker does not hand over directly. */
+private fun describePickedFile(context: Context, uri: Uri): PickedFile {
+    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    var fileSize = 0L
+    runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                    cursor.getString(nameIndex)?.let { name = it }
+                }
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                    fileSize = cursor.getLong(sizeIndex)
+                }
+            }
+        }
+    }
+    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        ?.takeIf { it.isNotBlank() && it != "*/*" && !it.endsWith("/*") }
+        ?: NearbyFileStore.mimeFor(name)
+    return PickedFile(uri = uri, name = name, sizeBytes = fileSize, mimeType = mime)
+}
+
+internal fun localName(displayName: String): String =
     displayName.ifBlank { Build.MODEL?.trim().orEmpty().ifBlank { "Android phone" } }
 
 /** Snapshot of everything phone-to-phone sharing needs, for the setup checklist. */
-private class SetupDiagnostics(
+internal class SetupDiagnostics(
     val permissionsOk: Boolean,
     val bluetoothOk: Boolean,
     val locationOk: Boolean,
@@ -804,7 +1132,7 @@ private class SetupDiagnostics(
     val playServicesOk: Boolean
 )
 
-private fun diagnosticsFor(context: Context): SetupDiagnostics {
+internal fun diagnosticsFor(context: Context): SetupDiagnostics {
     val bluetooth = runCatching {
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
             ?.adapter
@@ -826,7 +1154,7 @@ private fun diagnosticsFor(context: Context): SetupDiagnostics {
 }
 
 @Composable
-private fun SetupStatusRow(
+internal fun SetupStatusRow(
     title: String,
     detail: String,
     ok: Boolean,
@@ -858,6 +1186,7 @@ private fun SetupStatusRow(
 @Composable
 private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
     val grouped = LocalGroupedColors.current
+    val reduceMotion by AppPreferences.reduceMotion.collectAsState()
     val pulse by rememberInfiniteTransition(label = "visible-pulse").animateFloat(
         initialValue = 0.55f,
         targetValue = 1f,
@@ -867,6 +1196,7 @@ private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
         ),
         label = "visible-dot"
     )
+    val dotAlpha = if (reduceMotion) 1f else pulse
 
     Row(
         modifier = Modifier
@@ -882,7 +1212,7 @@ private fun VisibilityPill(visible: Boolean, onChange: (Boolean) -> Unit) {
                 .size(9.dp)
                 .clip(CircleShape)
                 .background(
-                    if (visible) Color.White.copy(alpha = pulse) else grouped.onPill
+                    if (visible) Color.White.copy(alpha = dotAlpha) else grouped.onPill
                 )
         )
         Text(
@@ -922,12 +1252,6 @@ private fun SetupToggle(
     private fun TransferRow(transfer: com.example.fileshare.nearby.NearbyTransferManager.Transfer) {
     val grouped = LocalGroupedColors.current
     val outgoing = transfer.direction == NearbyTransferManager.Direction.SEND
-    val arrow = when (transfer.flowDirection) {
-        TransferFlowDirection.LEFT_TO_RIGHT -> "→"
-        TransferFlowDirection.RIGHT_TO_LEFT -> "←"
-        TransferFlowDirection.BOTTOM_TO_TOP -> "↑"
-        TransferFlowDirection.TOP_TO_BOTTOM -> "↓"
-    }
     val state = when {
         transfer.state == NearbyTransferManager.State.DONE -> if (outgoing) "Sent" else "Received"
         transfer.state == NearbyTransferManager.State.FAILED -> "Failed"
@@ -953,7 +1277,11 @@ private fun SetupToggle(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        GlyphTile(mimeType = "", modifier = Modifier.size(34.dp))
+        GlyphTile(
+            mimeType = NearbyFileStore.mimeFor(transfer.fileName),
+            fileName = transfer.fileName,
+            modifier = Modifier.size(34.dp)
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = transfer.fileName,
@@ -962,18 +1290,44 @@ private fun SetupToggle(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "$arrow ${humanBytes(transfer.bytesTransferred)}" +
-                    if (transfer.totalBytes > 0L) " of ${humanBytes(transfer.totalBytes)}" else "",
-                style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
-                color = grouped.onPill
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TransferArrow(outgoing = outgoing, color = stateColor)
+                Text(
+                    text = humanBytes(transfer.bytesTransferred) +
+                        if (transfer.totalBytes > 0L) " of ${humanBytes(transfer.totalBytes)}" else "",
+                    style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
+                    color = grouped.onPill
+                )
+            }
+        }
+        if (openable) {
+            TextButton(
+                onClick = { shareSavedFile(context, transfer) },
+                contentPadding = PaddingValues(horizontal = 8.dp)
+            ) { Text("Share", style = MaterialTheme.typography.labelMedium) }
         }
         Text(
             text = transfer.note ?: state,
             style = MaterialTheme.typography.labelMedium,
             color = if (transfer.note != null) grouped.onPill else stateColor
         )
+    }
+}
+
+/** Sends a received file on to another app through the normal Android share sheet. */
+private fun shareSavedFile(context: Context, transfer: NearbyTransferManager.Transfer) {
+    val uri = transfer.savedUri ?: return
+    val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        ?: NearbyFileStore.mimeFor(transfer.fileName)
+    val intent = Intent(Intent.ACTION_SEND)
+        .setType(mime)
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "Share ${transfer.fileName}"))
     }
 }
 

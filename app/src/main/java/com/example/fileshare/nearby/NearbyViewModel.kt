@@ -1,8 +1,12 @@
 package com.example.fileshare.nearby
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
+import com.example.fileshare.network.LanPeer
+import com.example.fileshare.service.FileShareServerService
 import com.example.fileshare.prefs.AppPreferences
 import com.example.fileshare.transfer.TransferFlowDirection
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 class NearbyViewModel : ViewModel() {
 
     val devices: StateFlow<List<NearbyTransferManager.Device>> = NearbyTransferManager.devices
+    val lanPeers: StateFlow<List<LanPeer>> = NearbyTransferManager.lanPeers
     val transfers: StateFlow<List<NearbyTransferManager.Transfer>> = NearbyTransferManager.transfers
     val incoming: StateFlow<NearbyTransferManager.IncomingRequest?> = NearbyTransferManager.incoming
     val isAdvertising: StateFlow<Boolean> = NearbyTransferManager.isAdvertising
@@ -31,17 +36,46 @@ class NearbyViewModel : ViewModel() {
         NearbyTransferManager.setVisible(context, visible)
         if (visible) {
             NearbyTransferService.start(context)
-        } else if (NearbyTransferManager.transfers.value.none { it.state == NearbyTransferManager.State.ACTIVE }) {
-            NearbyTransferService.stop(context)
+            // The phone's own server is what the other phone uploads into, so it must
+            // listen while receiving is on.
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context.applicationContext,
+                    Intent(context.applicationContext, FileShareServerService::class.java)
+                        .setAction(FileShareServerService.ACTION_START)
+                )
+            }
+            NearbyTransferManager.startLanAdvertising(context)
+        } else {
+            NearbyTransferManager.stopLanAdvertising()
+            if (NearbyTransferManager.transfers.value.none {
+                    it.state == NearbyTransferManager.State.ACTIVE
+                }
+            ) {
+                NearbyTransferService.stop(context)
+            }
         }
     }
 
     fun startSearch(context: Context) {
         NearbyTransferManager.startDiscovery(context)
+        NearbyTransferManager.startLanDiscovery(context)
     }
 
     fun stopSearch() {
         NearbyTransferManager.stopDiscovery()
+        NearbyTransferManager.stopLanDiscovery()
+    }
+
+    /** Wi-Fi first: send to a phone found with mDNS, no Bluetooth involved. */
+    fun sendToLan(
+        context: Context,
+        peer: LanPeer,
+        uris: List<Uri>,
+        direction: TransferFlowDirection = TransferFlowDirection.Default
+    ) {
+        NearbyTransferService.start(context)
+        NearbyTransferManager.sendOverLan(context, peer, uris, direction)
     }
 
     fun sendTo(
